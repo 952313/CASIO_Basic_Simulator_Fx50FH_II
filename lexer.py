@@ -1,0 +1,203 @@
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Any, List
+
+from config import (
+    ALLOWED_VARS,
+    BUILTIN_FUNCS,
+    CONSTANTS,
+    DISP_CHAR,
+    FRAC_CHAR,
+    FRACTION_SLASHES,
+    KEYWORDS,
+    MODE_COMMANDS,
+    MULTI_CHAR_OPS,
+)
+
+
+@dataclass
+class Token:
+    kind: str
+    value: Any
+    line: int
+    col: int
+
+
+def tokenize(source: str) -> List[Token]:
+    tokens: List[Token] = []
+    i = 0
+    n = len(source)
+    line = 1
+    col = 1
+
+    def advance(step: int = 1) -> None:
+        nonlocal i, line, col
+        for _ in range(step):
+            if i < n and source[i] == "\n":
+                line += 1
+                col = 1
+            else:
+                col += 1
+            i += 1
+
+    while i < n:
+        ch = source[i]
+
+        if ch == "\r":
+            if i + 1 < n and source[i + 1] == "\n":
+                tokens.append(Token("SEP", "\n", line, col))
+                advance(2)
+            else:
+                tokens.append(Token("SEP", "\n", line, col))
+                advance(1)
+            continue
+
+        if ch == "\n":
+            tokens.append(Token("SEP", "\n", line, col))
+            advance(1)
+            continue
+
+        if ch in (" ", "\t"):
+            advance(1)
+            continue
+
+        if ch == ":":
+            tokens.append(Token("SEP", ":", line, col))
+            advance(1)
+            continue
+
+        if ch == DISP_CHAR:
+            tokens.append(Token("DISP", DISP_CHAR, line, col))
+            advance(1)
+            continue
+
+        if ch == FRAC_CHAR:
+            tokens.append(Token("FRAC_OP", FRAC_CHAR, line, col))
+            advance(1)
+            continue
+
+        if ch == "?":
+            tokens.append(Token("QUESTION", "?", line, col))
+            advance(1)
+            continue
+
+        if ch == "√":
+            tokens.append(Token("SQRT", "√", line, col))
+            advance(1)
+            continue
+
+        if ch == "²":
+            tokens.append(Token("SQUARED", "²", line, col))
+            advance(1)
+            continue
+
+        if ch == "³":
+            tokens.append(Token("CUBED", "³", line, col))
+            advance(1)
+            continue
+
+        if ch == "π":
+            tokens.append(Token("CONST", "π", line, col))
+            advance(1)
+            continue
+
+        lower_rest = source[i:].lower()
+        matched_multi = False
+        for sym, kind in MULTI_CHAR_OPS:
+            if lower_rest.startswith(sym):
+                raw_sym = source[i : i + len(sym)]
+                tokens.append(Token(kind, raw_sym, line, col))
+                advance(len(sym))
+                matched_multi = True
+                break
+        if matched_multi:
+            continue
+
+        if lower_rest.startswith("ran#"):
+            tokens.append(Token("CONST", "Ran#", line, col))
+            advance(4)
+            continue
+
+        num_match = re.match(r"(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?", source[i:])
+        if num_match:
+            raw_num = num_match.group(0)
+            tokens.append(Token("NUMBER", raw_num, line, col))
+            advance(len(raw_num))
+            continue
+
+        if lower_rest.startswith("ncr"):
+            tokens.append(Token("NCR", source[i : i + 3], line, col))
+            advance(3)
+            continue
+
+        if lower_rest.startswith("npr"):
+            tokens.append(Token("NPR", source[i : i + 3], line, col))
+            advance(3)
+            continue
+
+        if lower_rest.startswith("exp"):
+            tokens.append(Token("EXP_OP", source[i : i + 3], line, col))
+            advance(3)
+            continue
+
+        word_match = re.match(r"[A-Za-z_][A-Za-z0-9_]*", source[i:])
+        if word_match:
+            word = word_match.group(0)
+            lower = word.lower()
+            consumed = len(word)
+
+            if (
+                lower in {"sin", "cos", "tan"}
+                and source[i + consumed : i + consumed + 2] == "-1"
+            ):
+                inv_key = f"{lower}-1"
+                tokens.append(Token("FUNC", BUILTIN_FUNCS[inv_key], line, col))
+                advance(consumed + 2)
+                continue
+
+            if lower in KEYWORDS:
+                tokens.append(Token(KEYWORDS[lower], word, line, col))
+            elif lower in MODE_COMMANDS:
+                tokens.append(Token("MODE_CMD", MODE_COMMANDS[lower], line, col))
+            elif lower in BUILTIN_FUNCS:
+                tokens.append(Token("FUNC", BUILTIN_FUNCS[lower], line, col))
+            elif lower in CONSTANTS:
+                tokens.append(Token("CONST", CONSTANTS[lower], line, col))
+            elif len(word) == 1 and word.upper() in ALLOWED_VARS:
+                tokens.append(Token("VAR", word.upper(), line, col))
+            else:
+                raise SyntaxError(
+                    f"第 {line} 行第 {col} 列出现不支持的标识符或变量: {word!r}（合法变量仅为 A, B, C, D, X, Y, M）"
+                )
+            advance(consumed)
+            continue
+
+        if ch in FRACTION_SLASHES:
+            tokens.append(Token("SLASH", "/", line, col))
+            advance(1)
+            continue
+
+        single_map = {
+            "+": "PLUS",
+            "-": "MINUS",
+            "*": "STAR",
+            "/": "SLASH",
+            "^": "CARET",
+            "=": "EQ",
+            "<": "LT",
+            ">": "GT",
+            "(": "LPAREN",
+            ")": "RPAREN",
+            ",": "COMMA",
+        }
+        if ch in single_map:
+            tokens.append(Token(single_map[ch], ch, line, col))
+            advance(1)
+            continue
+
+        raise SyntaxError(f"第 {line} 行第 {col} 列出现无法识别的字符: {ch!r}")
+
+    tokens.append(Token("EOF", None, line, col))
+    return tokens

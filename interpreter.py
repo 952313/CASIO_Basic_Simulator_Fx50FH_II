@@ -1,0 +1,845 @@
+from __future__ import annotations
+
+import math
+import random
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, localcontext
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union
+
+from config import (
+    ALLOWED_VARS,
+    DEBUG,
+    DEBUG_LOG_FILE,
+    MAX_EXEC_STEPS,
+    REAL_CALC_SIM,
+    DebugMode,
+    debugout,
+    stdout,
+)
+
+NumVal = Union[Decimal, float]
+InputProvider = Callable[..., Union[Decimal, float, int, str, None]]
+
+PI_DEC_15 = Decimal("3.14159265358979")
+E_DEC_15 = Decimal("2.71828182845905")
+
+
+def _dec_sig_figs(val: Decimal, sig_figs: int) -> Decimal:
+    if not val.is_finite():
+        raise RuntimeError("计算结果超出数值范围（溢出或未定义）")
+    if val.is_zero():
+        return Decimal("0")
+    with localcontext() as ctx:
+        ctx.prec = sig_figs
+        ctx.rounding = ROUND_HALF_UP
+        res = +val
+    return Decimal("0") if res.is_zero() else res
+
+
+def _format_decimal_clean(val: Decimal) -> str:
+    if val.is_zero():
+        return "0"
+    norm = val.normalize()
+    _, _, exp = norm.as_tuple()
+    return format(norm, "f") if -15 <= exp <= 15 else format(norm, "E")
+
+
+def _expr_to_text(node: Dict[str, Any]) -> str:
+    ntype = node.get("type")
+    if ntype == "NumberLit":
+        return str(node["value"])
+    if ntype == "ConstLit":
+        return str(node["name"])
+    if ntype == "VarRef":
+        return str(node["name"])
+    if ntype == "UnaryOp":
+        op = node["op"]
+        inner = _expr_to_text(node["operand"])
+        if op == "Not":
+            return f"Not({inner})"
+        return f"{op}{inner}"
+    if ntype == "SqrtExpr":
+        return f"√({_expr_to_text(node['operand'])})"
+    if ntype == "NthRootExpr":
+        return f"{_expr_to_text(node['index'])}√({_expr_to_text(node['operand'])})"
+    if ntype == "CallExpr":
+        args_str = ", ".join(_expr_to_text(a) for a in node.get("args", []))
+        return f"{node['func']}({args_str})"
+    if ntype == "BinaryOp":
+        op = node["op"]
+        l_str = _expr_to_text(node["left"])
+        r_str = _expr_to_text(node["right"])
+        if op == "implicit_*":
+            return f"{l_str}·{r_str}"
+        if op == "Exp":
+            return f"{l_str}Exp{r_str}"
+        if node.get("notation") == "squared":
+            return f"({l_str})²"
+        if node.get("notation") == "cubed":
+            return f"({l_str})³"
+        return f"({l_str} {op} {r_str})"
+    return str(ntype)
+
+
+def _to_nonneg_int(val: NumVal, name: str) -> int:
+    if isinstance(val, Decimal):
+        if val != val.to_integral_value():
+            raise RuntimeError(f"{name} 需要整数，实际得到 {val}")
+        iv = int(val)
+    elif isinstance(val, (int, float)) and not isinstance(val, bool):
+        if isinstance(val, float) and not val.is_integer():
+            raise RuntimeError(f"{name} 需要整数，实际得到 {val!r}")
+        iv = int(val)
+    else:
+        raise RuntimeError(f"{name} 需要数字，实际得到 {val!r}")
+
+    if iv < 0:
+        raise RuntimeError(f"{name} 不能为负数，实际得到 {iv}")
+    return iv
+
+
+class GotoSignal(Exception):
+    def __init__(self, target: Any, source_line: Any = "?") -> None:
+        super().__init__(f"Goto {target}")
+        self.target = target
+        self.source_line = source_line
+
+
+class FX50Interpreter:
+    def __init__(
+        self,
+        input_provider: Optional[InputProvider] = None,
+        output_sink: Optional[Callable[[str], None]] = None,
+        stdout_sink: Optional[Callable[[str], None]] = None,
+        debug_sink: Optional[Callable[[str], None]] = None,
+        debug: DebugMode = DEBUG,
+        real_calc_sim: bool = REAL_CALC_SIM,
+        debug_file: str = DEBUG_LOG_FILE,
+    ) -> None:
+        self.debug: DebugMode = debug
+        self.real_calc_sim: bool = real_calc_sim
+        self.debug_file: str = debug_file
+        self.vars: Dict[str, NumVal] = {ch: self._make_num("0") for ch in sorted(ALLOWED_VARS)}
+        self.ans: NumVal = self._make_num("0")
+        self.angle_mode: str = "DEG"
+        # 开机默认 Norm 2
+        self.display_mode: str = "NORM2"
+        self.display_digits: Optional[int] = None
+        self.steps: int = 0
+        self._global_labels: Dict[Any, Tuple[List[Dict[str, Any]], int]] = {}
+        self._input_provider: InputProvider = input_provider or self._default_input
+        self._stdout: Callable[[str], None] = stdout_sink or output_sink or stdout
+        self._debugout: Callable[[str], None] = debug_sink or debugout
+        self._debug_fp: Optional[Any] = None
+
+    def _open_debug_file_if_needed(self) -> None:
+        if self.debug == "EXTRA" and self._debug_fp is None:
+            self._debug_fp = open(self.debug_file, "w", encoding="utf-8")
+
+    def _close_debug_file(self) -> None:
+        if self._debug_fp is not None:
+            self._debug_fp.close()
+            self._debug_fp = None
+
+    def _emit_debug(self, msg: str, force_file_in_extra: bool = False) -> None:
+        if self.debug == "OFF":
+            return
+        self._debugout(msg)
+        if self.debug == "EXTRA" and (force_file_in_extra or True):
+            self._open_debug_file_if_needed()
+            if self._debug_fp is not None:
+                self._debug_fp.write(msg + "\n")
+                self._debug_fp.flush()
+
+    def _make_num(self, raw: Union[Decimal, float, int, str]) -> NumVal:
+        if self.real_calc_sim:
+            if isinstance(raw, Decimal):
+                d = raw
+            elif isinstance(raw, float):
+                if not math.isfinite(raw):
+                    raise RuntimeError("计算结果超出数值范围（溢出或未定义）")
+                d = Decimal(f"{raw:.15g}")
+            else:
+                try:
+                    d = Decimal(str(raw).strip())
+                except InvalidOperation as exc:
+                    raise RuntimeError(f"无效数字: {raw!r}") from exc
+            return _dec_sig_figs(d, 15)
+        else:
+            if isinstance(raw, Decimal):
+                return float(raw)
+            return float(raw)
+
+    def _set_ans(self, val: Union[Decimal, float, int, str]) -> NumVal:
+        num = self._make_num(val)
+        self.ans = num
+        return num
+
+    def _is_zero(self, val: NumVal) -> bool:
+        if isinstance(val, Decimal):
+            return val.is_zero()
+        return val == 0.0
+
+    def _values_equal(self, a: NumVal, b: NumVal) -> bool:
+        if isinstance(a, Decimal) and isinstance(b, Decimal):
+            return a.compare(b) == Decimal("0")
+        return float(a) == float(b)
+
+    def _default_input(
+        self, prompt: str, current_val: Optional[NumVal] = None
+    ) -> Union[Decimal, float, int, str, None]:
+        raw = input(prompt)
+        if raw.strip() == "":
+            return None
+        stripped = raw.strip()
+        try:
+            if self.real_calc_sim:
+                return Decimal(stripped)
+            return float(stripped)
+        except (InvalidOperation, ValueError) as exc:
+            raise RuntimeError(f"输入不是有效数字: {stripped!r}") from exc
+
+    def _fmt_raw_val(self, val: NumVal) -> str:
+        if isinstance(val, Decimal):
+            return _format_decimal_clean(val)
+        if isinstance(val, float) and val.is_integer():
+            return str(int(val))
+        return f"{val:.10g}"
+
+    def _format_display(self, val: NumVal) -> str:
+        if self.real_calc_sim:
+            d = val if isinstance(val, Decimal) else self._make_num(val)
+            if not d.is_finite():
+                raise RuntimeError("显示结果超出范围")
+
+            if self.display_mode == "FIX" and self.display_digits is not None:
+                n = max(0, min(9, self.display_digits))
+                q = Decimal("1") if n == 0 else Decimal("0." + "0" * (n - 1) + "1")
+                rounded = d.quantize(q, rounding=ROUND_HALF_UP)
+                if rounded.is_zero():
+                    rounded = Decimal("0").quantize(q)
+                return format(rounded, f".{n}f")
+
+            if self.display_mode == "SCI" and self.display_digits is not None:
+                sig = 10 if self.display_digits == 0 else max(1, min(10, self.display_digits))
+                if d.is_zero():
+                    return f"0.{'0' * (sig - 1)}×10^0" if sig > 1 else "0×10^0"
+                d_sig = _dec_sig_figs(d, sig)
+                exp10 = d_sig.adjusted()
+                mantissa = d_sig.scaleb(-exp10)
+                m_str = format(mantissa, f".{max(0, sig - 1)}f")
+                return f"{m_str}×10^{exp10}"
+
+            disp = _dec_sig_figs(d, 10)
+            if disp.is_zero():
+                return "0"
+            exp10 = disp.adjusted()
+            low_exp = -2 if self.display_mode == "NORM1" else -9
+            if exp10 < low_exp or exp10 >= 10:
+                mantissa = disp.scaleb(-exp10)
+                m_text = _format_decimal_clean(mantissa)
+                return f"{m_text}×10^{exp10}"
+            return _format_decimal_clean(disp)
+
+        fv = float(val)
+        if not math.isfinite(fv):
+            raise RuntimeError("显示结果超出范围")
+        if self.display_mode == "FIX" and self.display_digits is not None:
+            n = max(0, min(9, self.display_digits))
+            return f"{round(fv, n):.{n}f}"
+        return self._fmt_raw_val(fv)
+
+    def _apply_rnd(self, val: NumVal) -> NumVal:
+        if self.real_calc_sim:
+            d = val if isinstance(val, Decimal) else self._make_num(val)
+            if self.display_mode == "FIX" and self.display_digits is not None:
+                n = max(0, min(9, self.display_digits))
+                q = Decimal("1") if n == 0 else Decimal("0." + "0" * (n - 1) + "1")
+                return _dec_sig_figs(d.quantize(q, rounding=ROUND_HALF_UP), 15)
+            if self.display_mode == "SCI" and self.display_digits is not None:
+                sig = 10 if self.display_digits == 0 else max(1, min(10, self.display_digits))
+                return _dec_sig_figs(d, sig)
+            return _dec_sig_figs(d, 10)
+        return round(float(val), 10)
+
+    def _snapshot(self) -> Dict[str, NumVal]:
+        snap = dict(self.vars)
+        snap["Ans"] = self.ans
+        return snap
+
+    def _format_all_snapshot(self, snap: Dict[str, NumVal]) -> str:
+        parts = [f"Ans={self._fmt_raw_val(snap['Ans'])}"]
+        for k in sorted(self.vars.keys()):
+            parts.append(f"{k}={self._fmt_raw_val(snap[k])}")
+        return "; ".join(parts)
+
+    def _log_stmt_debug(
+        self,
+        before: Dict[str, NumVal],
+        stmt: Dict[str, Any],
+        touched_vars: Optional[Set[str]] = None,
+        ans_touched: bool = False,
+        extra_note: Optional[str] = None,
+    ) -> None:
+        if self.debug == "OFF":
+            return
+
+        touched = touched_vars or set()
+        after = self._snapshot()
+        prefix = f"[DEBUG:{self.debug} L{stmt.get('line', '?')} {stmt.get('type')}]"
+
+        if self.debug == "ALL":
+            note_suffix = f" ({extra_note})" if extra_note else ""
+            self._emit_debug(f"{prefix}{note_suffix} {self._format_all_snapshot(after)}")
+            return
+
+        if self.debug == "EXTRA":
+            # EXTRA 模式写入 debug.txt 时包含 ALL 中的全部变量/Ans快照，以及 EXTRA 附加信息
+            note_suffix = f" ({extra_note})" if extra_note else ""
+            all_line = f"{prefix}{note_suffix} {self._format_all_snapshot(after)}"
+            self._debugout(all_line)
+            self._open_debug_file_if_needed()
+            if self._debug_fp is not None:
+                self._debug_fp.write(all_line + "\n")
+                self._debug_fp.flush()
+            return
+
+        items: List[str] = []
+        if ans_touched or not self._values_equal(before["Ans"], after["Ans"]):
+            items.append(f"Ans={self._fmt_raw_val(after['Ans'])}")
+
+        for k in sorted(self.vars.keys()):
+            if k in touched or not self._values_equal(before[k], after[k]):
+                items.append(f"{k}={self._fmt_raw_val(after[k])}")
+
+        if items or extra_note:
+            msg_parts: List[str] = []
+            if extra_note:
+                msg_parts.append(f"[{extra_note}]")
+            if items:
+                msg_parts.append("; ".join(items))
+            self._emit_debug(f"{prefix} " + " ".join(msg_parts))
+
+    def _tick(self, node: Dict[str, Any]) -> None:
+        self.steps += 1
+        if self.steps > MAX_EXEC_STEPS:
+            raise RuntimeError(
+                f"第 {node.get('line', '?')} 行超出最大执行步数限制（可能存在死循环）"
+            )
+
+    def _to_radians(self, angle: NumVal) -> float:
+        ang = float(angle)
+        if self.angle_mode == "DEG":
+            return math.radians(ang)
+        if self.angle_mode == "RAD":
+            return ang
+        if self.angle_mode == "GRA":
+            return ang * (math.pi / 200.0)
+        return math.radians(ang)
+
+    def _from_radians(self, rad: float) -> float:
+        if self.angle_mode == "DEG":
+            return math.degrees(rad)
+        if self.angle_mode == "RAD":
+            return rad
+        if self.angle_mode == "GRA":
+            return rad * (200.0 / math.pi)
+        return math.degrees(rad)
+
+    def _collect_global_labels(self, stmts: List[Dict[str, Any]]) -> None:
+        for idx, st in enumerate(stmts):
+            stype = st.get("type")
+            if stype == "LabelStmt":
+                self._global_labels[st["label"]] = (stmts, idx)
+            elif stype == "IfStmt":
+                self._collect_global_labels(st.get("then", []))
+                self._collect_global_labels(st.get("else", []))
+            elif stype in ("WhileStmt", "ForStmt"):
+                self._collect_global_labels(st.get("body", []))
+            elif stype == "ArrowStmt" and isinstance(st.get("action"), dict):
+                self._collect_global_labels([st["action"]])
+
+    def run(self, ast_node: Dict[str, Any]) -> NumVal:
+        self.steps = 0
+        self._global_labels.clear()
+        if ast_node.get("type") != "Program":
+            raise RuntimeError("根节点必须是 Program")
+        body = ast_node.get("body", [])
+        self._collect_global_labels(body)
+        try:
+            self._exec_block(body)
+        except GotoSignal as sig:
+            raise RuntimeError(
+                f"第 {sig.source_line} 行跳转失败：找不到标签 Lbl {sig.target}"
+            ) from sig
+        finally:
+            self._close_debug_file()
+        return self.ans
+
+    def _exec_block(self, stmts: List[Dict[str, Any]], start_idx: int = 0) -> None:
+        idx = start_idx
+        n = len(stmts)
+        while idx < n:
+            stmt = stmts[idx]
+            self._tick(stmt)
+            try:
+                self._exec_statement(stmt)
+            except GotoSignal as sig:
+                found = self._global_labels.get(sig.target)
+                if found is None:
+                    raise
+                target_block, target_idx = found
+                if target_block is stmts:
+                    idx = target_idx
+                    continue
+                raise
+            idx += 1
+
+    def _dec_binary(self, op: str, left: NumVal, right: NumVal) -> NumVal:
+        if self.real_calc_sim:
+            a = left if isinstance(left, Decimal) else self._make_num(left)
+            b = right if isinstance(right, Decimal) else self._make_num(right)
+            with localcontext() as ctx:
+                ctx.prec = 15
+                ctx.rounding = ROUND_HALF_UP
+                if op == "+":
+                    res = a + b
+                elif op == "-":
+                    res = a - b
+                elif op in ("*", "implicit_*"):
+                    res = a * b
+                elif op in ("/", "⌟"):
+                    if b.is_zero():
+                        raise RuntimeError("除数不能为 0")
+                    res = a / b
+                elif op == "Exp":
+                    exp_int = int(b)
+                    if b != Decimal(exp_int):
+                        raise RuntimeError("Exp 指数必须为整数")
+                    res = a * (Decimal(10) ** exp_int)
+                elif op == "^":
+                    if b == b.to_integral_value() and abs(int(b)) <= 10000:
+                        res = a ** int(b)
+                    else:
+                        fv = math.pow(float(a), float(b))
+                        return self._make_num(fv)
+                else:
+                    raise RuntimeError(f"未知十进制运算符: {op}")
+            return _dec_sig_figs(res, 15)
+
+        fa, fb = float(left), float(right)
+        if op == "+":
+            return fa + fb
+        if op == "-":
+            return fa - fb
+        if op in ("*", "implicit_*"):
+            return fa * fb
+        if op in ("/", "⌟"):
+            if fb == 0.0:
+                raise RuntimeError("除数不能为 0")
+            return fa / fb
+        if op == "Exp":
+            return fa * math.pow(10.0, fb)
+        if op == "^":
+            return math.pow(fa, fb)
+        raise RuntimeError(f"未知运算符: {op}")
+
+    def _exec_statement(self, stmt: Dict[str, Any]) -> None:
+        stype = stmt.get("type")
+        before = self._snapshot() if self.debug != "OFF" else {}
+        touched: Set[str] = set()
+        ans_touched = False
+        extra_note: Optional[str] = None
+
+        if stype == "ModeStmt":
+            mode = stmt["mode"]
+            param_node = stmt.get("param")
+            param_val = int(self.eval_expr(param_node, update_ans=False)) if param_node is not None else None
+
+            if mode in ("DEG", "RAD", "GRA"):
+                self.angle_mode = mode
+            elif mode == "FIX":
+                self.display_mode = "FIX"
+                self.display_digits = 0 if param_val is None else param_val
+            elif mode == "SCI":
+                self.display_mode = "SCI"
+                self.display_digits = 0 if param_val is None else param_val
+            elif mode == "NORM":
+                self.display_mode = "NORM2" if param_val == 2 else "NORM1"
+                self.display_digits = None
+            elif mode == "CLS":
+                self._stdout("[CLS]")
+            self._log_stmt_debug(before, stmt, touched, ans_touched, extra_note)
+            return
+
+        if stype == "LabelStmt":
+            self._log_stmt_debug(before, stmt, touched, ans_touched, extra_note)
+            return
+
+        if stype == "GotoStmt":
+            self._log_stmt_debug(before, stmt, touched, ans_touched, extra_note)
+            raise GotoSignal(stmt["target"], source_line=stmt.get("line", "?"))
+
+        if stype == "InputStmt":
+            target_name = stmt["target"]["name"]
+            orig_val = self.vars[target_name]
+            prompt = f"请输入 {target_name}[{self._fmt_raw_val(orig_val)}]: "
+
+            try:
+                provided = self._input_provider(prompt, orig_val)
+            except TypeError:
+                provided = self._input_provider(prompt)
+
+            if provided is None or (isinstance(provided, str) and provided.strip() == ""):
+                val = orig_val
+            else:
+                val = self._make_num(provided)
+
+            self.vars[target_name] = val
+            self._set_ans(val)
+            touched.add(target_name)
+            ans_touched = True
+            self._log_stmt_debug(before, stmt, touched, ans_touched, extra_note)
+            return
+
+        if stype == "PauseInputStmt":
+            self._input_provider("[PAUSE - 按回车继续]")
+            self._log_stmt_debug(before, stmt, touched, ans_touched, extra_note)
+            return
+
+        if stype == "AssignStmt":
+            val = self._make_num(self.eval_expr(stmt["value"], update_ans=False))
+            for t in stmt["targets"]:
+                t_name = t["name"]
+                self.vars[t_name] = val
+                touched.add(t_name)
+            self._set_ans(val)
+            ans_touched = True
+            self._log_stmt_debug(before, stmt, touched, ans_touched, extra_note)
+            return
+
+        if stype == "MemAccumStmt":
+            delta = self._make_num(self.eval_expr(stmt["value"], update_ans=False))
+            if stmt["op"] == "M+":
+                self.vars["M"] = self._dec_binary("+", self.vars["M"], delta)
+            else:
+                self.vars["M"] = self._dec_binary("-", self.vars["M"], delta)
+            self._set_ans(self.vars["M"])
+            touched.add("M")
+            ans_touched = True
+            self._log_stmt_debug(before, stmt, touched, ans_touched, extra_note)
+            return
+
+        if stype == "ArrowStmt":
+            cond_val = self.eval_expr(stmt["cond"], update_ans=False)
+            if not self._is_zero(cond_val):
+                self._log_stmt_debug(before, stmt, touched, ans_touched, "条件成立->执行动作")
+                self._exec_statement(stmt["action"])
+            else:
+                self._log_stmt_debug(before, stmt, touched, ans_touched, "条件不成立->跳过动作")
+            return
+
+        if stype == "DispStmt":
+            expr_node = stmt.get("expr")
+            if expr_node is not None:
+                val = self._set_ans(self.eval_expr(expr_node, update_ans=False))
+                ans_touched = True
+                if expr_node.get("type") == "VarRef":
+                    label = expr_node["name"]
+                else:
+                    label = _expr_to_text(expr_node)
+                self._stdout(f"[{label}] {self._format_display(val)} ◢")
+            else:
+                self._stdout(f"[Ans] {self._format_display(self.ans)} ◢")
+            self._log_stmt_debug(before, stmt, touched, ans_touched, extra_note)
+            return
+
+        if stype == "ExprStmt":
+            val = self._set_ans(self.eval_expr(stmt["expr"], update_ans=False))
+            ans_touched = True
+            self._stdout(self._format_display(val))
+            self._log_stmt_debug(before, stmt, touched, ans_touched, extra_note)
+            return
+
+        if stype == "IfStmt":
+            cond_val = self.eval_expr(stmt["cond"], update_ans=False)
+            branch_taken = not self._is_zero(cond_val)
+            extra_note = "分支: Then" if branch_taken else "分支: Else"
+            if self.debug in ("NORMAL", "EXTRA"):
+                self._emit_debug(f"[DEBUG:{self.debug} L{stmt.get('line', '?')} IfStmt] {extra_note}")
+            if branch_taken:
+                self._exec_block(stmt.get("then", []))
+            else:
+                self._exec_block(stmt.get("else", []))
+            if self.debug == "ALL":
+                self._log_stmt_debug(before, stmt, touched, ans_touched, extra_note)
+            return
+
+        if stype == "WhileStmt":
+            while not self._is_zero(self.eval_expr(stmt["cond"], update_ans=False)):
+                self._tick(stmt)
+                self._exec_block(stmt.get("body", []))
+            if self.debug == "ALL":
+                self._log_stmt_debug(before, stmt, touched, ans_touched, "While 结束")
+            return
+
+        if stype == "ForStmt":
+            var_name = stmt["var"]["name"]
+            cur = self._make_num(self.eval_expr(stmt["init"], update_ans=False))
+            end = self._make_num(self.eval_expr(stmt["end"], update_ans=False))
+            step = (
+                self._make_num(self.eval_expr(stmt["step"], update_ans=False))
+                if stmt.get("step") is not None
+                else self._make_num("1")
+            )
+
+            if self._is_zero(step):
+                raise RuntimeError(f"第 {stmt.get('line', '?')} 行 For 循环步长不能为 0")
+
+            self.vars[var_name] = cur
+            self._set_ans(cur)
+
+            while (cur <= end) if (step > 0) else (cur >= end):
+                self._tick(stmt)
+                self.vars[var_name] = cur
+                self._exec_block(stmt.get("body", []))
+                cur = self._dec_binary("+", cur, step)
+            if self.debug == "ALL":
+                self._log_stmt_debug(before, stmt, touched, ans_touched, "For 结束")
+            return
+
+        raise RuntimeError(f"不支持的语句节点: {stype}")
+
+    def eval_expr(self, node: Dict[str, Any], update_ans: bool = True) -> NumVal:
+        self._tick(node)
+        ntype = node.get("type")
+        result: NumVal
+
+        if ntype == "NumberLit":
+            result = self._make_num(node["value"])
+
+        elif ntype == "ConstLit":
+            cname = node["name"]
+            if cname == "Ans":
+                result = self._make_num(self.ans)
+            elif cname == "Ran#":
+                rand_thousandths = random.randint(0, 999)
+                result = self._make_num(Decimal(rand_thousandths) / Decimal(1000))
+            elif cname == "π":
+                result = PI_DEC_15 if self.real_calc_sim else math.pi
+            elif cname == "e":
+                result = E_DEC_15 if self.real_calc_sim else math.e
+            else:
+                raise RuntimeError(f"未知常量: {cname}")
+
+        elif ntype == "VarRef":
+            result = self._make_num(self.vars.get(node["name"], self._make_num("0")))
+
+        elif ntype == "UnaryOp":
+            op = node["op"]
+            operand = self.eval_expr(node["operand"], update_ans=False)
+            if op == "+":
+                result = self._make_num(+operand)
+            elif op == "-":
+                result = self._make_num(-operand)
+            elif op == "Not":
+                result = self._make_num("1" if self._is_zero(operand) else "0")
+            else:
+                raise RuntimeError(f"不支持的一元运算符: {op}")
+
+        elif ntype == "SqrtExpr":
+            val = self.eval_expr(node["operand"], update_ans=False)
+            if val < 0:
+                raise RuntimeError("根号内不能为负数")
+            if self.real_calc_sim and isinstance(val, Decimal):
+                with localcontext() as ctx:
+                    ctx.prec = 15
+                    ctx.rounding = ROUND_HALF_UP
+                    result = _dec_sig_figs(val.sqrt(), 15)
+            else:
+                result = self._make_num(math.sqrt(float(val)))
+
+        elif ntype == "NthRootExpr":
+            idx_val = self.eval_expr(node["index"], update_ans=False)
+            op_val = self.eval_expr(node["operand"], update_ans=False)
+            if self._is_zero(idx_val):
+                raise RuntimeError("根指数不能为 0")
+            f_idx = float(idx_val)
+            f_op = float(op_val)
+            if f_op < 0:
+                if not f_idx.is_integer() or int(f_idx) % 2 == 0:
+                    raise RuntimeError("负数不能开偶次或非整数次方根")
+                result = self._make_num(-((-f_op) ** (1.0 / f_idx)))
+            else:
+                result = self._make_num(f_op ** (1.0 / f_idx))
+
+        elif ntype == "CallExpr":
+            fname = node["func"]
+            args = [self.eval_expr(a, update_ans=False) for a in node.get("args", [])]
+            result = self._make_num(self._eval_func(fname, args, node.get("line", "?")))
+
+        elif ntype == "BinaryOp":
+            op = node["op"]
+            if op == "And":
+                left_v = self.eval_expr(node["left"], update_ans=False)
+                if self._is_zero(left_v):
+                    result = self._make_num("0")
+                else:
+                    right_v = self.eval_expr(node["right"], update_ans=False)
+                    result = self._make_num("1" if not self._is_zero(right_v) else "0")
+            elif op == "Or":
+                left_v = self.eval_expr(node["left"], update_ans=False)
+                if not self._is_zero(left_v):
+                    result = self._make_num("1")
+                else:
+                    right_v = self.eval_expr(node["right"], update_ans=False)
+                    result = self._make_num("1" if not self._is_zero(right_v) else "0")
+            else:
+                left = self.eval_expr(node["left"], update_ans=False)
+                right = self.eval_expr(node["right"], update_ans=False)
+
+                if op in ("+", "-", "*", "implicit_*", "/", "⌟", "^", "Exp"):
+                    result = self._dec_binary(op, left, right)
+                elif op == "nCr":
+                    n_int = _to_nonneg_int(left, "nCr 第一个参数 n")
+                    r_int = _to_nonneg_int(right, "nCr 第二个参数 r")
+                    if r_int > n_int:
+                        raise RuntimeError(f"nCr 参数不合法: {n_int} < {r_int}")
+                    result = self._make_num(math.comb(n_int, r_int))
+                elif op == "nPr":
+                    n_int = _to_nonneg_int(left, "nPr 第一个参数 n")
+                    r_int = _to_nonneg_int(right, "nPr 第二个参数 r")
+                    if r_int > n_int:
+                        raise RuntimeError(f"nPr 参数不合法: {n_int} < {r_int}")
+                    result = self._make_num(math.perm(n_int, r_int))
+                elif op == "=":
+                    result = self._make_num("1" if self._values_equal(left, right) else "0")
+                elif op == "!=":
+                    result = self._make_num("0" if self._values_equal(left, right) else "1")
+                elif op == "<":
+                    result = self._make_num("1" if left < right else "0")
+                elif op == "<=":
+                    result = self._make_num("1" if left <= right else "0")
+                elif op == ">":
+                    result = self._make_num("1" if left > right else "0")
+                elif op == ">=":
+                    result = self._make_num("1" if left >= right else "0")
+                else:
+                    raise RuntimeError(f"不支持的二元运算符: {op}")
+        else:
+            raise RuntimeError(f"不支持的表达式节点: {ntype}")
+
+        if update_ans:
+            self._set_ans(result)
+
+        if self.debug == "EXTRA" and ntype not in ("NumberLit", "VarRef", "ConstLit"):
+            expr_str = _expr_to_text(node)
+            extra_line = f"[EXTRA L{node.get('line', '?')}] {expr_str} = {self._fmt_raw_val(result)}"
+            self._debugout(extra_line)
+            self._open_debug_file_if_needed()
+            if self._debug_fp is not None:
+                self._debug_fp.write(extra_line + "\n")
+                self._debug_fp.flush()
+
+        return result
+
+    def _eval_func(self, fname: str, args: List[NumVal], line: Any) -> NumVal:
+        if fname == "Rnd":
+            if len(args) != 1:
+                raise RuntimeError(f"第 {line} 行 Rnd 需要 1 个参数")
+            return self._set_ans(self._apply_rnd(args[0]))
+
+        if fname == "Abs":
+            if len(args) != 1:
+                raise RuntimeError(f"第 {line} 行 Abs 需要 1 个参数")
+            return self._set_ans(abs(args[0]))
+
+        if fname == "log":
+            if len(args) == 1:
+                if args[0] <= 0:
+                    raise RuntimeError(f"第 {line} 行 log 参数必须大于 0")
+                if self.real_calc_sim and isinstance(args[0], Decimal):
+                    with localcontext() as ctx:
+                        ctx.prec = 15
+                        ctx.rounding = ROUND_HALF_UP
+                        return self._set_ans(args[0].log10())
+                return self._set_ans(math.log10(float(args[0])))
+            if len(args) == 2:
+                base, x = args[0], args[1]
+                if base <= 0 or base == 1 or x <= 0:
+                    raise RuntimeError(f"第 {line} 行 log(base, x) 要求 base>0、base!=1 且 x>0")
+                if self.real_calc_sim and isinstance(base, Decimal) and isinstance(x, Decimal):
+                    with localcontext() as ctx:
+                        ctx.prec = 15
+                        ctx.rounding = ROUND_HALF_UP
+                        return self._set_ans(x.ln() / base.ln())
+                return self._set_ans(math.log(float(x)) / math.log(float(base)))
+            raise RuntimeError(f"第 {line} 行 log 需要 1 或 2 个参数")
+
+        if fname == "ln":
+            if len(args) != 1 or args[0] <= 0:
+                raise RuntimeError(f"第 {line} 行 ln 参数必须大于 0")
+            if self.real_calc_sim and isinstance(args[0], Decimal):
+                with localcontext() as ctx:
+                    ctx.prec = 15
+                    ctx.rounding = ROUND_HALF_UP
+                    return self._set_ans(args[0].ln())
+            return self._set_ans(math.log(float(args[0])))
+
+        if fname == "sin":
+            if len(args) != 1:
+                raise RuntimeError(f"第 {line} 行 sin 需要 1 个参数")
+            return self._set_ans(math.sin(self._to_radians(args[0])))
+
+        if fname == "cos":
+            if len(args) != 1:
+                raise RuntimeError(f"第 {line} 行 cos 需要 1 个参数")
+            return self._set_ans(math.cos(self._to_radians(args[0])))
+
+        if fname == "tan":
+            if len(args) != 1:
+                raise RuntimeError(f"第 {line} 行 tan 需要 1 个参数")
+            return self._set_ans(math.tan(self._to_radians(args[0])))
+
+        if fname == "sin⁻¹":
+            if len(args) != 1 or not (-1 <= args[0] <= 1):
+                raise RuntimeError(f"第 {line} 行 sin⁻¹ 参数需在 [-1, 1] 之间")
+            return self._set_ans(self._from_radians(math.asin(float(args[0]))))
+
+        if fname == "cos⁻¹":
+            if len(args) != 1 or not (-1 <= args[0] <= 1):
+                raise RuntimeError(f"第 {line} 行 cos⁻¹ 参数需在 [-1, 1] 之间")
+            return self._set_ans(self._from_radians(math.acos(float(args[0]))))
+
+        if fname == "tan⁻¹":
+            if len(args) != 1:
+                raise RuntimeError(f"第 {line} 行 tan⁻¹ 需要 1 个参数")
+            return self._set_ans(self._from_radians(math.atan(float(args[0]))))
+
+        if fname == "Pol":
+            if len(args) != 2:
+                raise RuntimeError(f"第 {line} 行 Pol 需要 2 个参数 (X, Y)")
+            x, y = float(args[0]), float(args[1])
+            r = self._make_num(math.hypot(x, y))
+            theta = self._make_num(self._from_radians(math.atan2(y, x)))
+            self.vars["X"] = r
+            self.vars["Y"] = theta
+            self._stdout(
+                f"[Pol -> r={self._format_display(r)}, θ={self._format_display(theta)}]"
+            )
+            return self._set_ans(r)
+
+        if fname == "Rec":
+            if len(args) != 2:
+                raise RuntimeError(f"第 {line} 行 Rec 需要 2 个参数 (r, θ)")
+            r, theta = float(args[0]), float(args[1])
+            rad = self._to_radians(theta)
+            x = self._make_num(r * math.cos(rad))
+            y = self._make_num(r * math.sin(rad))
+            self.vars["X"] = x
+            self.vars["Y"] = y
+            self._stdout(
+                f"[Rec -> X={self._format_display(x)}, Y={self._format_display(y)}]"
+            )
+            return self._set_ans(x)
+
+        raise RuntimeError(f"第 {line} 行未知内置函数: {fname}")
