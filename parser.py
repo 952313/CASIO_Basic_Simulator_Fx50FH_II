@@ -2,14 +2,22 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from config import PAREN_AUTO_CLOSE_KINDS
+from config import PAREN_AUTO_CLOSE_KINDS, STRICT_REAL_CALC
 from lexer import Token, tokenize
 
 
 class Parser:
-    def __init__(self, tokens: List[Token]) -> None:
+    def __init__(
+        self,
+        tokens: List[Token],
+        strict_real_calc: bool = STRICT_REAL_CALC,
+    ) -> None:
         self.tokens = tokens
         self.pos = 0
+        self.strict_real_calc = strict_real_calc
+        self._if_depth = 0
+        self._while_depth = 0
+        self._for_depth = 0
 
     @property
     def current(self) -> Token:
@@ -36,6 +44,13 @@ class Parser:
     def skip_seps(self) -> None:
         while self.match("SEP"):
             self.eat("SEP")
+
+    def _validate_after_disp(self, disp_tok: Token) -> None:
+        if self.match("SEP") and self.current.value == ":":
+            nxt = self.current
+            raise SyntaxError(
+                f"第 {nxt.line} 行第 {nxt.col} 列 '◢'（第 {disp_tok.line} 行）后不能直接跟 ':'，允许换行"
+            )
 
     def _consume_optional_rparen(self) -> None:
         if self.match("RPAREN"):
@@ -153,6 +168,7 @@ class Parser:
 
         if self.match("DISP"):
             disp_tok = self.eat("DISP")
+            self._validate_after_disp(disp_tok)
             return {
                 "type": "DispStmt",
                 "line": disp_tok.line,
@@ -217,6 +233,7 @@ class Parser:
 
         if self.match("DISP"):
             disp_tok = self.eat("DISP")
+            self._validate_after_disp(disp_tok)
             return {
                 "type": "DispStmt",
                 "line": disp_tok.line,
@@ -233,28 +250,36 @@ class Parser:
 
     def parse_if(self) -> Dict[str, Any]:
         if_tok = self.eat("IF")
-        cond = self.parse_expr()
+        if self.strict_real_calc and self._if_depth > 0:
+            raise RuntimeError(
+                f"第 {if_tok.line} 行 [真实模式-严格] 禁止在 If 内部嵌套 If（建议改用 => 或 Lbl/Goto）"
+            )
+        self._if_depth += 1
+        try:
+            cond = self.parse_expr()
 
-        self.skip_seps()
-        if self.match("THEN"):
-            self.eat("THEN")
+            self.skip_seps()
+            if self.match("THEN"):
+                self.eat("THEN")
 
-        then_body = self.parse_block(
-            stop_kinds={"ELSE", "IFEND", "NEXT", "WHILEEND", "EOF"}
-        )
-
-        else_body: List[Dict[str, Any]] = []
-        if self.match("ELSE"):
-            self.eat("ELSE")
-            else_body = self.parse_block(
-                stop_kinds={"IFEND", "NEXT", "WHILEEND", "EOF"}
+            then_body = self.parse_block(
+                stop_kinds={"ELSE", "IFEND", "NEXT", "WHILEEND", "EOF"}
             )
 
-        if self.match("IFEND"):
-            self.eat("IFEND")
-        else:
-            cur = self.current
-            raise SyntaxError(f"第 {cur.line} 行第 {cur.col} 列缺少 IfEnd")
+            else_body: List[Dict[str, Any]] = []
+            if self.match("ELSE"):
+                self.eat("ELSE")
+                else_body = self.parse_block(
+                    stop_kinds={"IFEND", "NEXT", "WHILEEND", "EOF"}
+                )
+
+            if self.match("IFEND"):
+                self.eat("IFEND")
+            else:
+                cur = self.current
+                raise SyntaxError(f"第 {cur.line} 行第 {cur.col} 列缺少 IfEnd")
+        finally:
+            self._if_depth -= 1
 
         return {
             "type": "IfStmt",
@@ -267,35 +292,43 @@ class Parser:
 
     def parse_for(self) -> Dict[str, Any]:
         for_tok = self.eat("FOR")
-        init_expr = self.parse_expr()
-
-        if self.match("ARROW"):
-            self.eat("ARROW")
-        elif self.match("EQ"):
-            self.eat("EQ")
-        else:
-            cur = self.current
-            raise SyntaxError(
-                f"第 {cur.line} 行第 {cur.col} 列 For 语句期望 '->'，实际得到 {cur.kind}"
+        if self.strict_real_calc and self._for_depth > 0:
+            raise RuntimeError(
+                f"第 {for_tok.line} 行 [真实模式-严格] 禁止在 For 内部嵌套 For"
             )
+        self._for_depth += 1
+        try:
+            init_expr = self.parse_expr()
 
-        var_tok = self.eat("VAR")
-        self.eat("TO")
-        end_expr = self.parse_expr()
+            if self.match("ARROW"):
+                self.eat("ARROW")
+            elif self.match("EQ"):
+                self.eat("EQ")
+            else:
+                cur = self.current
+                raise SyntaxError(
+                    f"第 {cur.line} 行第 {cur.col} 列 For 语句期望 '->'，实际得到 {cur.kind}"
+                )
 
-        step_expr: Optional[Dict[str, Any]] = None
-        if self.match("STEP"):
-            self.eat("STEP")
-            step_expr = self.parse_expr()
+            var_tok = self.eat("VAR")
+            self.eat("TO")
+            end_expr = self.parse_expr()
 
-        self.skip_seps()
-        body = self.parse_block(stop_kinds={"NEXT", "IFEND", "ELSE", "WHILEEND", "EOF"})
+            step_expr: Optional[Dict[str, Any]] = None
+            if self.match("STEP"):
+                self.eat("STEP")
+                step_expr = self.parse_expr()
 
-        if self.match("NEXT"):
-            self.eat("NEXT")
-        else:
-            cur = self.current
-            raise SyntaxError(f"第 {cur.line} 行第 {cur.col} 列缺少 Next")
+            self.skip_seps()
+            body = self.parse_block(stop_kinds={"NEXT", "IFEND", "ELSE", "WHILEEND", "EOF"})
+
+            if self.match("NEXT"):
+                self.eat("NEXT")
+            else:
+                cur = self.current
+                raise SyntaxError(f"第 {cur.line} 行第 {cur.col} 列缺少 Next")
+        finally:
+            self._for_depth -= 1
 
         return {
             "type": "ForStmt",
@@ -315,16 +348,24 @@ class Parser:
 
     def parse_while(self) -> Dict[str, Any]:
         while_tok = self.eat("WHILE")
-        cond = self.parse_expr()
+        if self.strict_real_calc and self._while_depth > 0:
+            raise RuntimeError(
+                f"第 {while_tok.line} 行 [真实模式-严格] 禁止在 While 内部嵌套 While"
+            )
+        self._while_depth += 1
+        try:
+            cond = self.parse_expr()
 
-        self.skip_seps()
-        body = self.parse_block(stop_kinds={"WHILEEND", "IFEND", "ELSE", "NEXT", "EOF"})
+            self.skip_seps()
+            body = self.parse_block(stop_kinds={"WHILEEND", "IFEND", "ELSE", "NEXT", "EOF"})
 
-        if self.match("WHILEEND"):
-            self.eat("WHILEEND")
-        else:
-            cur = self.current
-            raise SyntaxError(f"第 {cur.line} 行第 {cur.col} 列缺少 WhileEnd")
+            if self.match("WHILEEND"):
+                self.eat("WHILEEND")
+            else:
+                cur = self.current
+                raise SyntaxError(f"第 {cur.line} 行第 {cur.col} 列缺少 WhileEnd")
+        finally:
+            self._while_depth -= 1
 
         return {
             "type": "WhileStmt",
@@ -628,7 +669,10 @@ class Parser:
         )
 
 
-def parse_fx50_to_ast(code: str) -> Dict[str, Any]:
+def parse_fx50_to_ast(
+    code: str,
+    strict_real_calc: bool = STRICT_REAL_CALC,
+) -> Dict[str, Any]:
     tokens = tokenize(code)
-    parser = Parser(tokens)
+    parser = Parser(tokens, strict_real_calc=strict_real_calc)
     return parser.parse_program()

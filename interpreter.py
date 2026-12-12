@@ -2,15 +2,18 @@ from __future__ import annotations
 
 import math
 import random
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, localcontext
+from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_HALF_UP, localcontext
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union
 
 from config import (
     ALLOWED_VARS,
     DEBUG,
     DEBUG_LOG_FILE,
+    FRIENDLY_MODE,
     MAX_EXEC_STEPS,
     REAL_CALC_SIM,
+    SHOW_WARNINGS,
+    STRICT_REAL_CALC,
     DebugMode,
     debugout,
     stdout,
@@ -111,11 +114,26 @@ class FX50Interpreter:
         output_sink: Optional[Callable[[str], None]] = None,
         stdout_sink: Optional[Callable[[str], None]] = None,
         debug_sink: Optional[Callable[[str], None]] = None,
-        debug: DebugMode = DEBUG,
+        debug: Optional[DebugMode] = None,
+        friendly: bool = FRIENDLY_MODE,
+        warnings: Optional[bool] = None,
         real_calc_sim: bool = REAL_CALC_SIM,
+        strict_real_calc: Optional[bool] = None,
         debug_file: str = DEBUG_LOG_FILE,
     ) -> None:
-        self.debug: DebugMode = debug
+        self.friendly: bool = friendly
+        if warnings is None:
+            self.warnings: bool = SHOW_WARNINGS if friendly else False
+        else:
+            self.warnings: bool = warnings
+        if debug is None:
+            self.debug: DebugMode = DEBUG if friendly else "OFF"
+        else:
+            self.debug: DebugMode = debug
+        if strict_real_calc is None:
+            self.strict_real_calc: bool = STRICT_REAL_CALC if friendly else True
+        else:
+            self.strict_real_calc: bool = strict_real_calc
         self.real_calc_sim: bool = real_calc_sim
         self.debug_file: str = debug_file
         self.vars: Dict[str, NumVal] = {ch: self._make_num("0") for ch in sorted(ALLOWED_VARS)}
@@ -130,6 +148,18 @@ class FX50Interpreter:
         self._stdout: Callable[[str], None] = stdout_sink or output_sink or stdout
         self._debugout: Callable[[str], None] = debug_sink or debugout
         self._debug_fp: Optional[Any] = None
+        self._warned_keys: Set[str] = set()
+        self._active_if: int = 0
+        self._active_while: int = 0
+        self._active_for: int = 0
+
+    def _warn_once(self, key: str, message: str) -> None:
+        if not self.warnings:
+            return
+        if key in self._warned_keys:
+            return
+        self._warned_keys.add(key)
+        self._stdout(f"[Warning] {message}")
 
     def _open_debug_file_if_needed(self) -> None:
         if self.debug == "EXTRA" and self._debug_fp is None:
@@ -140,15 +170,18 @@ class FX50Interpreter:
             self._debug_fp.close()
             self._debug_fp = None
 
-    def _emit_debug(self, msg: str, force_file_in_extra: bool = False) -> None:
+    def _write_extra_file(self, line: str) -> None:
+        if self.debug == "EXTRA":
+            self._open_debug_file_if_needed()
+            if self._debug_fp is not None:
+                self._debug_fp.write(line + "\n")
+                self._debug_fp.flush()
+
+    def _emit_debug(self, msg: str) -> None:
         if self.debug == "OFF":
             return
         self._debugout(msg)
-        if self.debug == "EXTRA" and (force_file_in_extra or True):
-            self._open_debug_file_if_needed()
-            if self._debug_fp is not None:
-                self._debug_fp.write(msg + "\n")
-                self._debug_fp.flush()
+        self._write_extra_file(msg)
 
     def _make_num(self, raw: Union[Decimal, float, int, str]) -> NumVal:
         if self.real_calc_sim:
@@ -293,14 +326,12 @@ class FX50Interpreter:
             return
 
         if self.debug == "EXTRA":
-            # EXTRA 模式写入 debug.txt 时包含 ALL 中的全部变量/Ans快照，以及 EXTRA 附加信息
             note_suffix = f" ({extra_note})" if extra_note else ""
-            all_line = f"{prefix}{note_suffix} {self._format_all_snapshot(after)}"
-            self._debugout(all_line)
-            self._open_debug_file_if_needed()
-            if self._debug_fp is not None:
-                self._debug_fp.write(all_line + "\n")
-                self._debug_fp.flush()
+            all_line = f"[DEBUG:ALL L{stmt.get('line', '?')} {stmt.get('type')}]{note_suffix} {self._format_all_snapshot(after)}"
+            extra_line = f"{prefix}{note_suffix} {self._format_all_snapshot(after)}"
+            self._debugout(extra_line)
+            self._write_extra_file(all_line)
+            self._write_extra_file(extra_line)
             return
 
         items: List[str] = []
@@ -482,7 +513,8 @@ class FX50Interpreter:
         if stype == "InputStmt":
             target_name = stmt["target"]["name"]
             orig_val = self.vars[target_name]
-            prompt = f"请输入 {target_name}[{self._fmt_raw_val(orig_val)}]: "
+            default_str = self._fmt_raw_val(orig_val)
+            prompt = f"请输入 {target_name} [{default_str}]: " if self.friendly else ""
 
             try:
                 provided = self._input_provider(prompt, orig_val)
@@ -502,7 +534,8 @@ class FX50Interpreter:
             return
 
         if stype == "PauseInputStmt":
-            self._input_provider("[PAUSE - 按回车继续]")
+            prompt = "[PAUSE - 按回车继续]" if self.friendly else ""
+            self._input_provider(prompt)
             self._log_stmt_debug(before, stmt, touched, ans_touched, extra_note)
             return
 
@@ -543,13 +576,21 @@ class FX50Interpreter:
             if expr_node is not None:
                 val = self._set_ans(self.eval_expr(expr_node, update_ans=False))
                 ans_touched = True
-                if expr_node.get("type") == "VarRef":
-                    label = expr_node["name"]
+                disp_str = self._format_display(val)
+                if self.friendly:
+                    if expr_node.get("type") == "VarRef":
+                        label = expr_node["name"]
+                    else:
+                        label = _expr_to_text(expr_node)
+                    self._stdout(f"[{label}] {disp_str} ◢")
                 else:
-                    label = _expr_to_text(expr_node)
-                self._stdout(f"[{label}] {self._format_display(val)} ◢")
+                    self._stdout(f"[DISP]{disp_str}")
             else:
-                self._stdout(f"[Ans] {self._format_display(self.ans)} ◢")
+                disp_str = self._format_display(self.ans)
+                if self.friendly:
+                    self._stdout(f"[Ans] {disp_str} ◢")
+                else:
+                    self._stdout(f"[DISP]{disp_str}")
             self._log_stmt_debug(before, stmt, touched, ans_touched, extra_note)
             return
 
@@ -561,50 +602,89 @@ class FX50Interpreter:
             return
 
         if stype == "IfStmt":
-            cond_val = self.eval_expr(stmt["cond"], update_ans=False)
-            branch_taken = not self._is_zero(cond_val)
-            extra_note = "分支: Then" if branch_taken else "分支: Else"
-            if self.debug in ("NORMAL", "EXTRA"):
-                self._emit_debug(f"[DEBUG:{self.debug} L{stmt.get('line', '?')} IfStmt] {extra_note}")
-            if branch_taken:
-                self._exec_block(stmt.get("then", []))
-            else:
-                self._exec_block(stmt.get("else", []))
-            if self.debug == "ALL":
-                self._log_stmt_debug(before, stmt, touched, ans_touched, extra_note)
+            if self._active_if > 0:
+                if self.strict_real_calc:
+                    raise RuntimeError(
+                        f"第 {stmt.get('line', '?')} 行 [真实模式-严格] 禁止在 If 内部嵌套 If"
+                    )
+                self._warn_once(
+                    "nested_if",
+                    "普通模拟模式下使用了嵌套 If（仅提示一次）",
+                )
+            self._active_if += 1
+            try:
+                cond_val = self.eval_expr(stmt["cond"], update_ans=False)
+                branch_taken = not self._is_zero(cond_val)
+                extra_note = "分支: Then" if branch_taken else "分支: Else"
+                if self.debug in ("NORMAL", "EXTRA"):
+                    self._emit_debug(f"[DEBUG:{self.debug} L{stmt.get('line', '?')} IfStmt] {extra_note}")
+                if branch_taken:
+                    self._exec_block(stmt.get("then", []))
+                else:
+                    self._exec_block(stmt.get("else", []))
+                if self.debug == "ALL":
+                    self._log_stmt_debug(before, stmt, touched, ans_touched, extra_note)
+            finally:
+                self._active_if -= 1
             return
 
         if stype == "WhileStmt":
-            while not self._is_zero(self.eval_expr(stmt["cond"], update_ans=False)):
-                self._tick(stmt)
-                self._exec_block(stmt.get("body", []))
-            if self.debug == "ALL":
-                self._log_stmt_debug(before, stmt, touched, ans_touched, "While 结束")
+            if self._active_while > 0:
+                if self.strict_real_calc:
+                    raise RuntimeError(
+                        f"第 {stmt.get('line', '?')} 行 [真实模式-严格] 禁止在 While 内部嵌套 While"
+                    )
+                self._warn_once(
+                    "nested_while",
+                    "普通模拟模式下使用了嵌套 While（仅提示一次）",
+                )
+            self._active_while += 1
+            try:
+                while not self._is_zero(self.eval_expr(stmt["cond"], update_ans=False)):
+                    self._tick(stmt)
+                    self._exec_block(stmt.get("body", []))
+                if self.debug == "ALL":
+                    self._log_stmt_debug(before, stmt, touched, ans_touched, "While 结束")
+            finally:
+                self._active_while -= 1
             return
 
         if stype == "ForStmt":
-            var_name = stmt["var"]["name"]
-            cur = self._make_num(self.eval_expr(stmt["init"], update_ans=False))
-            end = self._make_num(self.eval_expr(stmt["end"], update_ans=False))
-            step = (
-                self._make_num(self.eval_expr(stmt["step"], update_ans=False))
-                if stmt.get("step") is not None
-                else self._make_num("1")
-            )
+            if self._active_for > 0:
+                if self.strict_real_calc:
+                    raise RuntimeError(
+                        f"第 {stmt.get('line', '?')} 行 [真实模式-严格] 禁止在 For 内部嵌套 For"
+                    )
+                self._warn_once(
+                    "nested_for",
+                    "普通模拟模式下使用了嵌套 For（仅提示一次）",
+                )
+            self._active_for += 1
+            try:
+                var_name = stmt["var"]["name"]
+                cur = self._make_num(self.eval_expr(stmt["init"], update_ans=False))
+                end = self._make_num(self.eval_expr(stmt["end"], update_ans=False))
+                step = (
+                    self._make_num(self.eval_expr(stmt["step"], update_ans=False))
+                    if stmt.get("step") is not None
+                    else self._make_num("1")
+                )
 
-            if self._is_zero(step):
-                raise RuntimeError(f"第 {stmt.get('line', '?')} 行 For 循环步长不能为 0")
+                if self._is_zero(step):
+                    raise RuntimeError(f"第 {stmt.get('line', '?')} 行 For 循环步长不能为 0")
 
-            self.vars[var_name] = cur
-            self._set_ans(cur)
-
-            while (cur <= end) if (step > 0) else (cur >= end):
-                self._tick(stmt)
                 self.vars[var_name] = cur
-                self._exec_block(stmt.get("body", []))
-                cur = self._dec_binary("+", cur, step)
-            if self.debug == "ALL":
-                self._log_stmt_debug(before, stmt, touched, ans_touched, "For 结束")
+                self._set_ans(cur)
+
+                while (cur <= end) if (step > 0) else (cur >= end):
+                    self._tick(stmt)
+                    self.vars[var_name] = cur
+                    self._exec_block(stmt.get("body", []))
+                    cur = self._dec_binary("+", cur, step)
+                if self.debug == "ALL":
+                    self._log_stmt_debug(before, stmt, touched, ans_touched, "For 结束")
+            finally:
+                self._active_for -= 1
             return
 
         raise RuntimeError(f"不支持的语句节点: {stype}")
@@ -735,14 +815,27 @@ class FX50Interpreter:
             expr_str = _expr_to_text(node)
             extra_line = f"[EXTRA L{node.get('line', '?')}] {expr_str} = {self._fmt_raw_val(result)}"
             self._debugout(extra_line)
-            self._open_debug_file_if_needed()
-            if self._debug_fp is not None:
-                self._debug_fp.write(extra_line + "\n")
-                self._debug_fp.flush()
+            self._write_extra_file(extra_line)
 
         return result
 
     def _eval_func(self, fname: str, args: List[NumVal], line: Any) -> NumVal:
+        if fname == "Int":
+            if len(args) != 1:
+                raise RuntimeError(f"第 {line} 行 Int 需要 1 个参数")
+            if self.strict_real_calc:
+                raise RuntimeError(
+                    f"第 {line} 行 [真实模式-严格] 禁止使用 Int() 函数"
+                )
+            self._warn_once(
+                "func_int",
+                "普通模拟模式下使用了非原版严格指令 Int()（仅提示一次）",
+            )
+            val = args[0]
+            if isinstance(val, Decimal):
+                return self._set_ans(val.to_integral_value(rounding=ROUND_DOWN))
+            return self._set_ans(math.trunc(float(val)))
+
         if fname == "Rnd":
             if len(args) != 1:
                 raise RuntimeError(f"第 {line} 行 Rnd 需要 1 个参数")

@@ -6,7 +6,10 @@ DebugMode = Literal["OFF", "NORMAL", "ALL", "EXTRA"]
 
 # 全局配置开关
 DEBUG: DebugMode = "OFF"  # "OFF" | "NORMAL" | "ALL" | "EXTRA"
+FRIENDLY_MODE: bool = True  # 友好模式：默认开启；关闭后用于评测机输出格式，debug 默认 OFF，strict 默认 ON
+SHOW_WARNINGS: bool = True  # 警告开关：控制非原版严格指令/嵌套警告输出
 REAL_CALC_SIM: bool = True  # 真实计算器模拟：十进制 15 位有效数字内部计算，常规显示最多 10 位有效数字
+STRICT_REAL_CALC: bool = False  # 真实模式-严格：嵌套 If/While/For 与 Int() 直接报错；普通模拟模式在允许警告时仅警告 1 次
 MAX_EXEC_STEPS: int = 100_000
 DEBUG_LOG_FILE: str = "debug.txt"
 
@@ -45,6 +48,7 @@ BUILTIN_FUNCS = {
     "log": "log",
     "ln": "ln",
     "rnd": "Rnd",
+    "int": "Int",
     "sin": "sin",
     "cos": "cos",
     "tan": "tan",
@@ -65,6 +69,7 @@ CONSTANTS = {
 }
 
 MULTI_CHAR_OPS = [
+    ("→", "ARROW"),
     ("->", "ARROW"),
     ("➡", "ARROW"),
     ("=>", "FAT_ARROW"),

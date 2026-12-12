@@ -2,7 +2,16 @@ from __future__ import annotations
 
 from typing import Optional
 
-from config import DEBUG, DEBUG_LOG_FILE, REAL_CALC_SIM, DebugMode, stdout
+from config import (
+    DEBUG,
+    DEBUG_LOG_FILE,
+    FRIENDLY_MODE,
+    REAL_CALC_SIM,
+    SHOW_WARNINGS,
+    STRICT_REAL_CALC,
+    DebugMode,
+    stdout,
+)
 from interpreter import FX50Interpreter
 from parser import parse_fx50_to_ast
 
@@ -10,30 +19,61 @@ HELP_TEXT = """CASIO FX-50 / BASIC 交互解释器帮助:
 - 赋值与变量: 0->A（返回设置的值；合法变量仅 A, B, C, D, X, Y, M）
 - 比较运算: A=1、A=0 等返回 1（真）或 0（假），无 True/False
 - 简写与函数: 支持 .1 写法、sin(30->A 省略末尾右括号、log(base, x)、Pol(x, y)、Rec(r, θ)、π、e、Ran#、Ans
-- 输入默认值: ?->变量 提示 "请输入 变量名[原来值]: "，直接回车保留原值
+- 严格模式: STRICT ON / STRICT OFF（真实模式-严格：嵌套 If/While/For 与 Int() 直接报错；普通模拟模式在允许警告时仅警告 1 次）
+- 警告开关: WARN ON / WARN OFF（控制非原版严格指令/嵌套警告输出）
+- 输入默认值: ?->变量 提示 "请输入 变量名 [默认值]: "，直接回车保留原值
 - 模式切换: Fix 0 / Sci 9 / Norm 2（开机默认 Norm 2）/ Deg / Rad / Gra（无多余回复，直接继续）
 - 调试开关: DEBUG NORMAL / ALL / EXTRA / OFF（输出 Debug set to XX.；EXTRA 会将 ALL+EXTRA 写入 debug.txt）
 - 退出命令: EXIT / QUIT（或 Ctrl+C / Ctrl+Z）"""
+
+CHARS_TEXT = """CASIO BASIC 常用特殊字符与符号速查（可直接复制）:
+- 赋值与流转: ->  ➡  =>  ?
+- 显示与分隔: ◢（暂停显示）  :（语句分隔）
+- 算术与乘方: +  -  *  /  ^  ²（平方）  ³（立方）  √（开方/n√）  ⌟（分数符）  ⁄  ／
+- 组合与科学计数: nCr  nPr  Exp
+- 常数与随机数: π  e  Ran#  Ans
+- 比较与逻辑: =  <>  ≠  <=  ≤  >=  ≥  And  Or  Not
+- 函数与坐标: sin  cos  tan  sin-1  cos-1  tan-1  log  ln  Rnd  Int  Abs  Pol  Rec
+- 简写示例: .1（等同 0.1）、sin(30->A（行末/箭头前可省略末尾 ')'）"""
 
 VALID_DEBUG_LEVELS = {"NORMAL", "ALL", "EXTRA", "OFF"}
 
 
 def run_repl(
-    initial_debug: DebugMode = DEBUG,
+    initial_debug: Optional[DebugMode] = None,
+    friendly: bool = FRIENDLY_MODE,
+    warnings: bool = SHOW_WARNINGS,
     real_calc_sim: bool = REAL_CALC_SIM,
+    strict_real_calc: Optional[bool] = None,
     debug_file: str = DEBUG_LOG_FILE,
 ) -> None:
+    effective_debug: DebugMode
+    if initial_debug is None:
+        effective_debug = DEBUG if friendly else "OFF"
+    else:
+        effective_debug = initial_debug
+
+    effective_strict: bool
+    if strict_real_calc is None:
+        effective_strict = STRICT_REAL_CALC if friendly else True
+    else:
+        effective_strict = strict_real_calc
+
     interp = FX50Interpreter(
         input_provider=None,
         stdout_sink=stdout,
-        debug=initial_debug,
+        debug=effective_debug,
+        friendly=friendly,
+        warnings=warnings,
         real_calc_sim=real_calc_sim,
+        strict_real_calc=effective_strict,
         debug_file=debug_file,
     )
 
     while True:
         try:
-            line = input(">>> ")
+            prompt = ">>> " if interp.friendly else ""
+            line = input(prompt)
         except (EOFError, KeyboardInterrupt):
             stdout("")
             break
@@ -50,6 +90,30 @@ def run_repl(
             stdout(HELP_TEXT)
             continue
 
+        if upper == "CHARS":
+            stdout(CHARS_TEXT)
+            continue
+
+        if upper.startswith("STRICT"):
+            parts = stripped.split()
+            if len(parts) == 2 and parts[1].upper() in {"ON", "OFF"}:
+                flag = parts[1].upper() == "ON"
+                interp.strict_real_calc = flag
+                stdout(f"Strict mode set to {parts[1].upper()}.")
+            else:
+                stdout("用法: STRICT ON/OFF")
+            continue
+
+        if upper.startswith("WARN"):
+            parts = stripped.split()
+            if len(parts) == 2 and parts[1].upper() in {"ON", "OFF"}:
+                flag = parts[1].upper() == "ON"
+                interp.warnings = flag
+                stdout(f"Warnings set to {parts[1].upper()}.")
+            else:
+                stdout("用法: WARN ON/OFF")
+            continue
+
         if upper.startswith("DEBUG"):
             parts = stripped.split()
             if len(parts) == 2 and parts[1].upper() in VALID_DEBUG_LEVELS:
@@ -61,21 +125,16 @@ def run_repl(
             continue
 
         try:
-            ast_obj = parse_fx50_to_ast(stripped)
+            ast_obj = parse_fx50_to_ast(
+                stripped, strict_real_calc=interp.strict_real_calc
+            )
             body = ast_obj.get("body", [])
             if not body:
                 continue
 
-            # 若整行是一条独立的 ModeStmt（如 Fix 0 / Sci 9 / Norm 2），执行后不打印返回值，直接继续
-            if len(body) == 1 and body[0].get("type") == "ModeStmt":
-                interp.steps = 0
-                interp._global_labels.clear()
-                interp._collect_global_labels(body)
-                try:
-                    interp._exec_block(body)
-                finally:
-                    interp._close_debug_file()
-                continue
+            has_explicit_output = any(
+                s.get("type") in {"ExprStmt", "DispStmt", "ModeStmt"} for s in body
+            )
 
             interp.steps = 0
             interp._global_labels.clear()
@@ -85,6 +144,7 @@ def run_repl(
             finally:
                 interp._close_debug_file()
 
-            stdout(interp._format_display(interp.ans))
+            if not has_explicit_output:
+                stdout(interp._format_display(interp.ans))
         except Exception as exc:
             stdout(f"错误: {exc}")

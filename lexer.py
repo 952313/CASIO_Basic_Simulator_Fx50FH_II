@@ -183,7 +183,11 @@ def tokenize(source: str) -> List[Token]:
             "+": "PLUS",
             "-": "MINUS",
             "*": "STAR",
+            "×": "STAR",
             "/": "SLASH",
+            "÷": "SLASH",
+            "⁄": "SLASH",
+            "／": "SLASH",
             "^": "CARET",
             "=": "EQ",
             "<": "LT",
@@ -192,6 +196,8 @@ def tokenize(source: str) -> List[Token]:
             ")": "RPAREN",
             ",": "COMMA",
         }
+
+
         if ch in single_map:
             tokens.append(Token(single_map[ch], ch, line, col))
             advance(1)
