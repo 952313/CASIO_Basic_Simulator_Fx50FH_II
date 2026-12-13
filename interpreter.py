@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import math
 import random
+from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_HALF_UP, localcontext
+from fractions import Fraction
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union
 
 from config import (
     ALLOWED_VARS,
     DEBUG,
     DEBUG_LOG_FILE,
+    FRAC_CHAR,
     FRIENDLY_MODE,
     MAX_EXEC_STEPS,
     REAL_CALC_SIM,
@@ -18,8 +21,32 @@ from config import (
     debugout,
     stdout,
 )
+from lexer import tokenize
+from parser import Parser, parse_fx50_to_ast
 
-NumVal = Union[Decimal, float]
+
+@dataclass(frozen=True)
+class FractionValue:
+    value: Fraction
+
+    def __float__(self) -> float:
+        return float(self.value)
+
+    def __int__(self) -> int:
+        return int(self.value)
+
+
+class NonFractionDecimal(Decimal):
+    def __new__(cls, value: Any) -> NonFractionDecimal:
+        return super().__new__(cls, value)
+
+
+class NonFractionFloat(float):
+    def __new__(cls, value: Any) -> NonFractionFloat:
+        return super().__new__(cls, value)
+
+
+NumVal = Union[Decimal, float, FractionValue]
 InputProvider = Callable[..., Union[Decimal, float, int, str, None]]
 
 PI_DEC_15 = Decimal("3.14159265358979")
@@ -44,6 +71,53 @@ def _format_decimal_clean(val: Decimal) -> str:
     norm = val.normalize()
     _, _, exp = norm.as_tuple()
     return format(norm, "f") if -15 <= exp <= 15 else format(norm, "E")
+
+
+def _fraction_from_num(val: NumVal) -> Optional[Fraction]:
+    if isinstance(val, FractionValue):
+        return val.value
+    if isinstance(val, (NonFractionDecimal, NonFractionFloat)):
+        return None
+    if isinstance(val, float):
+        if not math.isfinite(val):
+            return None
+        val = Decimal(str(val))
+    if not val.is_finite():
+        return None
+    parts = val.as_tuple()
+    exponent = parts.exponent
+    if not isinstance(exponent, int) or abs(exponent) > 15 or len(parts.digits) > 15:
+        return None
+    result = Fraction(val)
+    if len(str(abs(result.numerator))) > 15 or len(str(result.denominator)) > 15:
+        return None
+    return result
+
+
+def _supports_fraction_arithmetic(val: NumVal) -> bool:
+    if isinstance(val, FractionValue):
+        return True
+    if isinstance(val, (NonFractionDecimal, NonFractionFloat)):
+        return False
+    if isinstance(val, Decimal):
+        return val == val.to_integral_value()
+    if isinstance(val, float):
+        return val.is_integer()
+    return False
+
+
+def _fraction_display(value: Fraction) -> str:
+    numerator = value.numerator
+    denominator = value.denominator
+    if denominator == 1:
+        return str(numerator)
+
+    sign = "-" if numerator < 0 else ""
+    numerator = abs(numerator)
+    if numerator > denominator:
+        whole, remainder = divmod(numerator, denominator)
+        return f"{sign}{whole}{FRAC_CHAR}{remainder}{FRAC_CHAR}{denominator}"
+    return f"{sign}{numerator}{FRAC_CHAR}{denominator}"
 
 
 def _expr_to_text(node: Dict[str, Any]) -> str:
@@ -84,7 +158,11 @@ def _expr_to_text(node: Dict[str, Any]) -> str:
 
 
 def _to_nonneg_int(val: NumVal, name: str) -> int:
-    if isinstance(val, Decimal):
+    if isinstance(val, FractionValue):
+        if val.value.denominator != 1:
+            raise RuntimeError(f"{name} 需要整数，实际得到 {val.value}")
+        iv = val.value.numerator
+    elif isinstance(val, Decimal):
         if val != val.to_integral_value():
             raise RuntimeError(f"{name} 需要整数，实际得到 {val}")
         iv = int(val)
@@ -183,7 +261,12 @@ class FX50Interpreter:
         self._debugout(msg)
         self._write_extra_file(msg)
 
-    def _make_num(self, raw: Union[Decimal, float, int, str]) -> NumVal:
+    def _make_num(
+        self, raw: Union[Decimal, float, int, str, FractionValue]
+    ) -> NumVal:
+        if isinstance(raw, FractionValue):
+            return raw
+        non_fraction = isinstance(raw, (NonFractionDecimal, NonFractionFloat))
         if self.real_calc_sim:
             if isinstance(raw, Decimal):
                 d = raw
@@ -196,26 +279,79 @@ class FX50Interpreter:
                     d = Decimal(str(raw).strip())
                 except InvalidOperation as exc:
                     raise RuntimeError(f"无效数字: {raw!r}") from exc
-            return _dec_sig_figs(d, 15)
+            result = _dec_sig_figs(d, 15)
+            return NonFractionDecimal(result) if non_fraction else result
         else:
             if isinstance(raw, Decimal):
-                return float(raw)
-            return float(raw)
+                result = float(raw)
+            else:
+                result = float(raw)
+            return NonFractionFloat(result) if non_fraction else result
 
-    def _set_ans(self, val: Union[Decimal, float, int, str]) -> NumVal:
+    def _set_ans(
+        self, val: Union[Decimal, float, int, str, FractionValue]
+    ) -> NumVal:
         num = self._make_num(val)
         self.ans = num
         return num
 
+    def _non_fraction_num(self, val: Union[Decimal, float]) -> NumVal:
+        return self._make_num(
+            NonFractionDecimal(val) if isinstance(val, Decimal) else NonFractionFloat(val)
+        )
+
+    def _fraction_to_num(self, value: Fraction) -> NumVal:
+        if self.real_calc_sim:
+            with localcontext() as ctx:
+                ctx.prec = 15
+                ctx.rounding = ROUND_HALF_UP
+                result = Decimal(value.numerator) / Decimal(value.denominator)
+        else:
+            result = value.numerator / value.denominator
+        return self._non_fraction_num(result)
+
+    def _fraction_result(self, value: Fraction) -> NumVal:
+        if (
+            value.numerator.bit_length() <= 50
+            and value.denominator.bit_length() <= 50
+            and len(str(abs(value.numerator))) <= 15
+            and len(str(value.denominator)) <= 15
+        ):
+            return FractionValue(value)
+        return self._fraction_to_num(value)
+
+    def _numeric_value(self, val: NumVal) -> Union[Decimal, float]:
+        if isinstance(val, FractionValue):
+            return self._fraction_to_num(val.value)
+        return val
+
     def _is_zero(self, val: NumVal) -> bool:
+        if isinstance(val, FractionValue):
+            return val.value.numerator == 0
         if isinstance(val, Decimal):
             return val.is_zero()
         return val == 0.0
 
     def _values_equal(self, a: NumVal, b: NumVal) -> bool:
+        if isinstance(a, FractionValue) or isinstance(b, FractionValue):
+            fa = _fraction_from_num(a)
+            fb = _fraction_from_num(b)
+            if fa is not None and fb is not None:
+                return fa == fb
+            return float(a) == float(b)
         if isinstance(a, Decimal) and isinstance(b, Decimal):
             return a.compare(b) == Decimal("0")
         return float(a) == float(b)
+
+    def _compare_values(self, a: NumVal, b: NumVal) -> int:
+        if isinstance(a, FractionValue) or isinstance(b, FractionValue):
+            fa = _fraction_from_num(a)
+            fb = _fraction_from_num(b)
+            if fa is not None and fb is not None:
+                return (fa > fb) - (fa < fb)
+        a_num = self._numeric_value(a)
+        b_num = self._numeric_value(b)
+        return (a_num > b_num) - (a_num < b_num)
 
     def _default_input(
         self, prompt: str, current_val: Optional[NumVal] = None
@@ -223,15 +359,24 @@ class FX50Interpreter:
         raw = input(prompt)
         if raw.strip() == "":
             return None
-        stripped = raw.strip()
-        try:
-            if self.real_calc_sim:
-                return Decimal(stripped)
-            return float(stripped)
-        except (InvalidOperation, ValueError) as exc:
-            raise RuntimeError(f"输入不是有效数字: {stripped!r}") from exc
+        return raw.strip()
+
+    def _parse_input_expression(self, source: str) -> NumVal:
+        parser = Parser(
+            tokenize(source),
+            strict_real_calc=self.strict_real_calc,
+        )
+        expression = parser.parse_expr()
+        if not parser.match("EOF"):
+            token = parser.current
+            raise SyntaxError(
+                f"输入只能包含数值表达式；第 {token.line} 行第 {token.col} 列存在多余内容"
+            )
+        return self._make_num(self.eval_expr(expression, update_ans=False))
 
     def _fmt_raw_val(self, val: NumVal) -> str:
+        if isinstance(val, FractionValue):
+            return _fraction_display(val.value)
         if isinstance(val, Decimal):
             return _format_decimal_clean(val)
         if isinstance(val, float) and val.is_integer():
@@ -239,6 +384,10 @@ class FX50Interpreter:
         return f"{val:.10g}"
 
     def _format_display(self, val: NumVal) -> str:
+        if isinstance(val, FractionValue):
+            if self.display_mode not in {"FIX", "SCI"}:
+                return _fraction_display(val.value)
+            val = self._fraction_to_num(val.value)
         if self.real_calc_sim:
             d = val if isinstance(val, Decimal) else self._make_num(val)
             if not d.is_finite():
@@ -282,17 +431,24 @@ class FX50Interpreter:
         return self._fmt_raw_val(fv)
 
     def _apply_rnd(self, val: NumVal) -> NumVal:
+        non_fraction = isinstance(
+            val, (FractionValue, NonFractionDecimal, NonFractionFloat)
+        )
+        val = self._numeric_value(val)
         if self.real_calc_sim:
             d = val if isinstance(val, Decimal) else self._make_num(val)
             if self.display_mode == "FIX" and self.display_digits is not None:
                 n = max(0, min(9, self.display_digits))
                 q = Decimal("1") if n == 0 else Decimal("0." + "0" * (n - 1) + "1")
-                return _dec_sig_figs(d.quantize(q, rounding=ROUND_HALF_UP), 15)
-            if self.display_mode == "SCI" and self.display_digits is not None:
+                result = _dec_sig_figs(d.quantize(q, rounding=ROUND_HALF_UP), 15)
+            elif self.display_mode == "SCI" and self.display_digits is not None:
                 sig = 10 if self.display_digits == 0 else max(1, min(10, self.display_digits))
-                return _dec_sig_figs(d, sig)
-            return _dec_sig_figs(d, 10)
-        return round(float(val), 10)
+                result = _dec_sig_figs(d, sig)
+            else:
+                result = _dec_sig_figs(d, 10)
+        else:
+            result = round(float(val), 10)
+        return self._non_fraction_num(result) if non_fraction else result
 
     def _snapshot(self) -> Dict[str, NumVal]:
         snap = dict(self.vars)
@@ -426,6 +582,64 @@ class FX50Interpreter:
             idx += 1
 
     def _dec_binary(self, op: str, left: NumVal, right: NumVal) -> NumVal:
+        fraction_left = _fraction_from_num(left)
+        fraction_right = _fraction_from_num(right)
+        has_fraction_operand = isinstance(left, FractionValue) or isinstance(
+            right, FractionValue
+        )
+
+        if op == "⌟" and fraction_left is not None and fraction_right is not None:
+            if fraction_right == 0:
+                raise RuntimeError("除数不能为 0")
+            return self._fraction_result(fraction_left / fraction_right)
+
+        if (
+            op == "/"
+            and has_fraction_operand
+            and _supports_fraction_arithmetic(left)
+            and _supports_fraction_arithmetic(right)
+            and fraction_left is not None
+            and fraction_right is not None
+        ):
+            if fraction_right == 0:
+                raise RuntimeError("除数不能为 0")
+            return self._fraction_result(fraction_left / fraction_right)
+
+        if (
+            op in {"+", "-", "*", "implicit_*", "Exp", "^"}
+            and has_fraction_operand
+            and _supports_fraction_arithmetic(left)
+            and _supports_fraction_arithmetic(right)
+            and fraction_left is not None
+            and fraction_right is not None
+        ):
+            if op == "+":
+                result = fraction_left + fraction_right
+            elif op == "-":
+                result = fraction_left - fraction_right
+            elif op in {"*", "implicit_*"}:
+                result = fraction_left * fraction_right
+            elif op == "Exp" and fraction_right.denominator == 1:
+                result = fraction_left * (10 ** fraction_right.numerator)
+            elif op == "^" and fraction_right.denominator == 1:
+                exponent = fraction_right.numerator
+                if abs(exponent) <= 10000:
+                    result = fraction_left ** exponent
+                else:
+                    result = None
+            else:
+                result = None
+            if result is not None:
+                return self._fraction_result(result)
+
+        left = self._numeric_value(left)
+        right = self._numeric_value(right)
+        non_fraction_result = (
+            isinstance(left, (NonFractionDecimal, NonFractionFloat))
+            or isinstance(right, (NonFractionDecimal, NonFractionFloat))
+            or op in {"/", "⌟"}
+        )
+
         if self.real_calc_sim:
             a = left if isinstance(left, Decimal) else self._make_num(left)
             b = right if isinstance(right, Decimal) else self._make_num(right)
@@ -452,27 +666,30 @@ class FX50Interpreter:
                         res = a ** int(b)
                     else:
                         fv = math.pow(float(a), float(b))
-                        return self._make_num(fv)
+                        return self._non_fraction_num(fv)
                 else:
                     raise RuntimeError(f"未知十进制运算符: {op}")
-            return _dec_sig_figs(res, 15)
+            result = _dec_sig_figs(res, 15)
+            return self._non_fraction_num(result) if non_fraction_result else result
 
         fa, fb = float(left), float(right)
         if op == "+":
-            return fa + fb
-        if op == "-":
-            return fa - fb
-        if op in ("*", "implicit_*"):
-            return fa * fb
-        if op in ("/", "⌟"):
+            result = fa + fb
+        elif op == "-":
+            result = fa - fb
+        elif op in ("*", "implicit_*"):
+            result = fa * fb
+        elif op in ("/", "⌟"):
             if fb == 0.0:
                 raise RuntimeError("除数不能为 0")
-            return fa / fb
-        if op == "Exp":
-            return fa * math.pow(10.0, fb)
-        if op == "^":
-            return math.pow(fa, fb)
-        raise RuntimeError(f"未知运算符: {op}")
+            result = fa / fb
+        elif op == "Exp":
+            result = fa * math.pow(10.0, fb)
+        elif op == "^":
+            result = math.pow(fa, fb)
+        else:
+            raise RuntimeError(f"未知运算符: {op}")
+        return self._non_fraction_num(result) if non_fraction_result else result
 
     def _exec_statement(self, stmt: Dict[str, Any]) -> None:
         stype = stmt.get("type")
@@ -523,6 +740,8 @@ class FX50Interpreter:
 
             if provided is None or (isinstance(provided, str) and provided.strip() == ""):
                 val = orig_val
+            elif isinstance(provided, str):
+                val = self._parse_input_expression(provided.strip())
             else:
                 val = self._make_num(provided)
 
@@ -676,7 +895,11 @@ class FX50Interpreter:
                 self.vars[var_name] = cur
                 self._set_ans(cur)
 
-                while (cur <= end) if (step > 0) else (cur >= end):
+                while (
+                    self._compare_values(cur, end) <= 0
+                    if self._compare_values(step, self._make_num("0")) > 0
+                    else self._compare_values(cur, end) >= 0
+                ):
                     self._tick(stmt)
                     self.vars[var_name] = cur
                     self._exec_block(stmt.get("body", []))
@@ -705,9 +928,13 @@ class FX50Interpreter:
                 rand_thousandths = random.randint(0, 999)
                 result = self._make_num(Decimal(rand_thousandths) / Decimal(1000))
             elif cname == "π":
-                result = PI_DEC_15 if self.real_calc_sim else math.pi
+                result = self._non_fraction_num(
+                    PI_DEC_15 if self.real_calc_sim else math.pi
+                )
             elif cname == "e":
-                result = E_DEC_15 if self.real_calc_sim else math.e
+                result = self._non_fraction_num(
+                    E_DEC_15 if self.real_calc_sim else math.e
+                )
             else:
                 raise RuntimeError(f"未知常量: {cname}")
 
@@ -718,9 +945,14 @@ class FX50Interpreter:
             op = node["op"]
             operand = self.eval_expr(node["operand"], update_ans=False)
             if op == "+":
-                result = self._make_num(+operand)
+                result = operand
             elif op == "-":
-                result = self._make_num(-operand)
+                if isinstance(operand, FractionValue):
+                    result = self._fraction_result(-operand.value)
+                elif isinstance(operand, (NonFractionDecimal, NonFractionFloat)):
+                    result = self._non_fraction_num(-operand)
+                else:
+                    result = self._make_num(-operand)
             elif op == "Not":
                 result = self._make_num("1" if self._is_zero(operand) else "0")
             else:
@@ -728,15 +960,33 @@ class FX50Interpreter:
 
         elif ntype == "SqrtExpr":
             val = self.eval_expr(node["operand"], update_ans=False)
-            if val < 0:
+            if self._compare_values(val, self._make_num("0")) < 0:
                 raise RuntimeError("根号内不能为负数")
-            if self.real_calc_sim and isinstance(val, Decimal):
+            rational_value = _fraction_from_num(val)
+            if rational_value is not None:
+                numerator_root = math.isqrt(rational_value.numerator)
+                denominator_root = math.isqrt(rational_value.denominator)
+                if (
+                    numerator_root * numerator_root == rational_value.numerator
+                    and denominator_root * denominator_root == rational_value.denominator
+                ):
+                    root = Fraction(numerator_root, denominator_root)
+                    result = (
+                        self._fraction_result(root)
+                        if isinstance(val, FractionValue)
+                        else self._make_num(Decimal(root.numerator) / Decimal(root.denominator))
+                    )
+                else:
+                    result = None
+            else:
+                result = None
+            if result is None and self.real_calc_sim and isinstance(val, Decimal):
                 with localcontext() as ctx:
                     ctx.prec = 15
                     ctx.rounding = ROUND_HALF_UP
-                    result = _dec_sig_figs(val.sqrt(), 15)
-            else:
-                result = self._make_num(math.sqrt(float(val)))
+                    result = self._non_fraction_num(_dec_sig_figs(val.sqrt(), 15))
+            elif result is None:
+                result = self._non_fraction_num(math.sqrt(float(val)))
 
         elif ntype == "NthRootExpr":
             idx_val = self.eval_expr(node["index"], update_ans=False)
@@ -748,14 +998,27 @@ class FX50Interpreter:
             if f_op < 0:
                 if not f_idx.is_integer() or int(f_idx) % 2 == 0:
                     raise RuntimeError("负数不能开偶次或非整数次方根")
-                result = self._make_num(-((-f_op) ** (1.0 / f_idx)))
+                result = self._non_fraction_num(-((-f_op) ** (1.0 / f_idx)))
             else:
-                result = self._make_num(f_op ** (1.0 / f_idx))
+                result = self._non_fraction_num(f_op ** (1.0 / f_idx))
 
         elif ntype == "CallExpr":
             fname = node["func"]
             args = [self.eval_expr(a, update_ans=False) for a in node.get("args", [])]
             result = self._make_num(self._eval_func(fname, args, node.get("line", "?")))
+            if fname in {
+                "log",
+                "ln",
+                "sin",
+                "cos",
+                "tan",
+                "sin⁻¹",
+                "cos⁻¹",
+                "tan⁻¹",
+                "Pol",
+                "Rec",
+            }:
+                result = self._non_fraction_num(self._numeric_value(result))
 
         elif ntype == "BinaryOp":
             op = node["op"]
@@ -796,13 +1059,13 @@ class FX50Interpreter:
                 elif op == "!=":
                     result = self._make_num("0" if self._values_equal(left, right) else "1")
                 elif op == "<":
-                    result = self._make_num("1" if left < right else "0")
+                    result = self._make_num("1" if self._compare_values(left, right) < 0 else "0")
                 elif op == "<=":
-                    result = self._make_num("1" if left <= right else "0")
+                    result = self._make_num("1" if self._compare_values(left, right) <= 0 else "0")
                 elif op == ">":
-                    result = self._make_num("1" if left > right else "0")
+                    result = self._make_num("1" if self._compare_values(left, right) > 0 else "0")
                 elif op == ">=":
-                    result = self._make_num("1" if left >= right else "0")
+                    result = self._make_num("1" if self._compare_values(left, right) >= 0 else "0")
                 else:
                     raise RuntimeError(f"不支持的二元运算符: {op}")
         else:
@@ -820,6 +1083,13 @@ class FX50Interpreter:
         return result
 
     def _eval_func(self, fname: str, args: List[NumVal], line: Any) -> NumVal:
+        if fname == "Abs" and len(args) == 1:
+            if isinstance(args[0], FractionValue):
+                return self._set_ans(self._fraction_result(abs(args[0].value)))
+            if isinstance(args[0], (NonFractionDecimal, NonFractionFloat)):
+                return self._set_ans(self._non_fraction_num(abs(args[0])))
+        args = [self._numeric_value(arg) for arg in args]
+
         if fname == "Int":
             if len(args) != 1:
                 raise RuntimeError(f"第 {line} 行 Int 需要 1 个参数")
@@ -912,8 +1182,8 @@ class FX50Interpreter:
             if len(args) != 2:
                 raise RuntimeError(f"第 {line} 行 Pol 需要 2 个参数 (X, Y)")
             x, y = float(args[0]), float(args[1])
-            r = self._make_num(math.hypot(x, y))
-            theta = self._make_num(self._from_radians(math.atan2(y, x)))
+            r = self._non_fraction_num(math.hypot(x, y))
+            theta = self._non_fraction_num(self._from_radians(math.atan2(y, x)))
             self.vars["X"] = r
             self.vars["Y"] = theta
             self._stdout(
@@ -926,8 +1196,8 @@ class FX50Interpreter:
                 raise RuntimeError(f"第 {line} 行 Rec 需要 2 个参数 (r, θ)")
             r, theta = float(args[0]), float(args[1])
             rad = self._to_radians(theta)
-            x = self._make_num(r * math.cos(rad))
-            y = self._make_num(r * math.sin(rad))
+            x = self._non_fraction_num(r * math.cos(rad))
+            y = self._non_fraction_num(r * math.sin(rad))
             self.vars["X"] = x
             self.vars["Y"] = y
             self._stdout(

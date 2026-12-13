@@ -18,7 +18,8 @@ from parser import parse_fx50_to_ast
 HELP_TEXT = """CASIO FX-50 / BASIC 交互解释器帮助:
 - 赋值与变量: 0->A（返回设置的值；合法变量仅 A, B, C, D, X, Y, M）
 - 比较运算: A=1、A=0 等返回 1（真）或 0（假），无 True/False
-- 简写与函数: 支持 .1 写法、sin(30->A 省略末尾右括号、log(base, x)、Pol(x, y)、Rec(r, θ)、π、e、Ran#、Ans
+- 分数显示: ⌟ 创建分数，默认显示真分数、带分数或整数；/ 的结果保持小数
+- 简写与函数: 支持 .1 写法、sqrt(x)/√x、sin(30->A 省略末尾右括号、log(base, x)、Pol(x, y)、Rec(r, θ)、π、e、Ran#、Ans
 - 严格模式: STRICT ON / STRICT OFF（真实模式-严格：嵌套 If/While/For 与 Int() 直接报错；普通模拟模式在允许警告时仅警告 1 次）
 - 警告开关: WARN ON / WARN OFF（控制非原版严格指令/嵌套警告输出）
 - 输入默认值: ?->变量 提示 "请输入 变量名 [默认值]: "，直接回车保留原值
@@ -29,7 +30,7 @@ HELP_TEXT = """CASIO FX-50 / BASIC 交互解释器帮助:
 CHARS_TEXT = """CASIO BASIC 常用特殊字符与符号速查（可直接复制）:
 - 赋值与流转: ->  ➡  =>  ?
 - 显示与分隔: ◢（暂停显示）  :（语句分隔）
-- 算术与乘方: +  -  *  /  ^  ²（平方）  ³（立方）  √（开方/n√）  ⌟（分数符）  ⁄  ／
+- 算术与乘方: +  -  *  /  ^  ²（平方）  ³（立方）  √ / sqrt（开方/n√）  ⌟（分数符）  ⁄  ／
 - 组合与科学计数: nCr  nPr  Exp
 - 常数与随机数: π  e  Ran#  Ans
 - 比较与逻辑: =  <>  ≠  <=  ≤  >=  ≥  And  Or  Not

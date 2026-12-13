@@ -47,6 +47,7 @@ MODE_COMMANDS = {
 BUILTIN_FUNCS = {
     "log": "log",
     "ln": "ln",
+    "sqrt": "sqrt",
     "rnd": "Rnd",
     "int": "Int",
     "sin": "sin",

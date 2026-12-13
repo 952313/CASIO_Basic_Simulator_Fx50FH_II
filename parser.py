@@ -618,6 +618,18 @@ class Parser:
             else:
                 args.append(self.parse_unary())
 
+            if func_tok.value == "sqrt":
+                if len(args) != 1:
+                    raise SyntaxError(
+                        f"第 {func_tok.line} 行第 {func_tok.col} 列 sqrt 需要 1 个参数"
+                    )
+                return {
+                    "type": "SqrtExpr",
+                    "line": func_tok.line,
+                    "col": func_tok.col,
+                    "operand": args[0],
+                }
+
             return {
                 "type": "CallExpr",
                 "func": func_tok.value,
