@@ -298,8 +298,9 @@ def tokenize(source: str) -> List[Token]:
                 tokens.append(Token("FUNC", BUILTIN_FUNCS[lower], line, col))
             elif lower in CONSTANTS:
                 tokens.append(Token("CONST", CONSTANTS[lower], line, col))
-            elif len(word) == 1 and word.upper() in ALLOWED_VARS:
-                tokens.append(Token("VAR", word.upper(), line, col))
+            elif word.isalpha() and all(ch.upper() in ALLOWED_VARS for ch in word):
+                for offset, ch in enumerate(word):
+                    tokens.append(Token("VAR", ch.upper(), line, col + offset))
             else:
                 raise SyntaxError(
                     f"第 {line} 行第 {col} 列出现不支持的标识符或变量: {word!r}（合法变量仅为 A, B, C, D, X, Y, M）"
@@ -2322,7 +2323,7 @@ HELP_TEXT = """CASIO FX-50 / BASIC 交互解释器帮助:
 - 比较运算: A=1、A=0 等返回 1（真）或 0（假），无 True/False
 - 指数与根号: ²、³、⁻¹（倒数）、³√（立方根）；也支持 sqrt(x)
 - 清除寄存器: 直接输入 ClrMemory 重置所有变量与 Ans；非严格模式另支持 ClrMem/ClearMemory/ClearMem
-- 简写与函数: 支持 .1 写法、sin(30->A 省略末尾右括号、log(base, x)、Pol(x, y)、Rec(r, θ)、π、e、Ran#、Ans
+- 简写与函数: 支持 .1 写法、3AB（隐式乘法，数字在变量前）、sin(30->A 省略末尾右括号、log(base, x)、Pol(x, y)、Rec(r, θ)、π、e、Ran#、Ans
 - 严格模式: STRICT ON / STRICT OFF（真实模式-严格：嵌套 If/While/For 与 Int() 直接报错；普通模拟模式在允许警告时仅警告 1 次）
 - 警告开关: WARN ON / WARN OFF（控制非原版严格指令/嵌套警告输出）
 - 输入默认值: ?->变量 提示 "请输入 变量名 [默认值]: "，直接回车保留原值

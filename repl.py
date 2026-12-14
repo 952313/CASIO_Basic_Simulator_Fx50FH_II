@@ -39,7 +39,7 @@ HELP_TEXT = """CASIO FX-50 / BASIC 交互解释器帮助:
 - 分数显示: ⌟ 创建分数，默认显示真分数、带分数或整数；/ 的结果保持小数
 - 指数与根号: ²、³、⁻¹（倒数）、³√（立方根）；也支持 sqrt(x)
 - 清除寄存器: 直接输入 ClrMemory 重置所有变量与 Ans；非严格模式另支持 ClrMem/ClearMemory/ClearMem
-- 简写与函数: 支持 .1 写法、sin(30->A 省略末尾右括号、log(base, x)、Pol(x, y)、Rec(r, θ)、π、e、Ran#、Ans
+- 简写与函数: 支持 .1 写法、3AB（隐式乘法，数字在变量前）、sin(30->A 省略末尾右括号、log(base, x)、Pol(x, y)、Rec(r, θ)、π、e、Ran#、Ans
 - 严格模式: STRICT ON / STRICT OFF（真实模式-严格：嵌套 If/While/For 与 Int() 直接报错；普通模拟模式在允许警告时仅警告 1 次）
 - 警告开关: WARN ON / WARN OFF（控制非原版严格指令/嵌套警告输出）
 - 输入默认值: ?->变量 提示 "请输入 变量名 [默认值]: "，直接回车保留原值

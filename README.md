@@ -133,7 +133,7 @@ B◢
 - 比较：`=`、`<>` / `≠`、`<`、`<=` / `≤`、`>`、`>=` / `≥`。比较结果为 `1` 或 `0`。
 - 逻辑：`And`、`Or`、`Not`。
 - 组合：`nCr`、`nPr`。
-- 隐式乘法：例如 `2π` 或 `3(A+1)`。
+- 隐式乘法：连续合法变量会相乘，例如 `YB` 表示 `Y*B`、`ABCD` 表示 `A*B*C*D`；数字系数必须写在变量前，例如 `3AB` 合法，`A3B` 和 `BA3` 不合法。也支持 `2π` 或 `3(A+1)`。
 
 可用函数：`log`、`ln`、`sqrt`、`Rnd`、`Int`、`sin`、`cos`、`tan`、`sin-1`、`cos-1`、`tan-1`、`Abs`、`Pol`、`Rec`、`ClrMemory`。直接输入 `ClrMemory` 即可将所有变量及 `Ans` 清零，无需括号。非严格模式还接受 `ClrMem`、`ClearMemory`、`ClearMem` 三个别名；严格模式不允许使用这些别名。支持常量 `π` / `pi`、`e`、`Ran#` 和 `Ans`。
 
@@ -304,7 +304,7 @@ Integer, decimal, scientific-notation, and leading-dot decimal literals such as 
 - Comparisons: `=`, `<>` / `≠`, `<`, `<=` / `≤`, `>`, and `>=` / `≥`. Comparisons return `1` or `0`.
 - Logic: `And`, `Or`, and `Not`.
 - Combinatorics: `nCr` and `nPr`.
-- Implicit multiplication: for example, `2π` or `3(A+1)`.
+- Implicit multiplication: adjacent legal variables are multiplied, so `YB` means `Y*B` and `ABCD` means `A*B*C*D`. Numeric coefficients must come before variables: `3AB` is valid, while `A3B` and `BA3` are invalid. Forms such as `2π` and `3(A+1)` are also supported.
 
 Available functions: `log`, `ln`, `sqrt`, `Rnd`, `Int`, `sin`, `cos`, `tan`, `sin-1`, `cos-1`, `tan-1`, `Abs`, `Pol`, `Rec`, and `ClrMemory`. Enter `ClrMemory` without parentheses to reset every variable and `Ans` to zero. The aliases `ClrMem`, `ClearMemory`, and `ClearMem` are accepted only in non-strict mode; strict mode rejects them. Constants include `π` / `pi`, `e`, `Ran#`, and `Ans`.
 

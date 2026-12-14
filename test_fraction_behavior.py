@@ -324,6 +324,30 @@ class FractionBehaviorTests(unittest.TestCase):
                 with self.assertRaises(SyntaxError):
                     self.run_standalone_expression(expression)
 
+    def test_adjacent_variable_names_are_implicit_multiplication(self) -> None:
+        script = "2→A:3→B:4→C:5→D:5→Y\nYB◢\nABCD◢\n3AB◢"
+        _, output = self.run_expression(script)
+
+        self.assertEqual(output, ["[DISP]15", "[DISP]120", "[DISP]18"])
+
+    def test_digits_must_precede_adjacent_variable_names(self) -> None:
+        for expression in ("A3B", "BA3"):
+            with self.subTest(expression=expression):
+                with self.assertRaises(SyntaxError):
+                    self.run_expression(expression)
+
+    def test_standalone_adjacent_variable_names_are_implicit_multiplication(self) -> None:
+        script = "2→A:3→B:4→C:5→D:5→Y\nYB◢\nABCD◢\n3AB◢"
+        _, output = self.run_standalone_expression(script)
+
+        self.assertEqual(output, ["[DISP]15", "[DISP]120", "[DISP]18"])
+
+    def test_standalone_rejects_digits_after_adjacent_variable_names(self) -> None:
+        for expression in ("A3B", "BA3"):
+            with self.subTest(expression=expression):
+                with self.assertRaises(SyntaxError):
+                    self.run_standalone_expression(expression)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -188,8 +188,9 @@ def tokenize(source: str) -> List[Token]:
                 tokens.append(Token("FUNC", BUILTIN_FUNCS[lower], line, col))
             elif lower in CONSTANTS:
                 tokens.append(Token("CONST", CONSTANTS[lower], line, col))
-            elif len(word) == 1 and word.upper() in ALLOWED_VARS:
-                tokens.append(Token("VAR", word.upper(), line, col))
+            elif word.isalpha() and all(ch.upper() in ALLOWED_VARS for ch in word):
+                for offset, ch in enumerate(word):
+                    tokens.append(Token("VAR", ch.upper(), line, col + offset))
             else:
                 raise SyntaxError(
                     f"第 {line} 行第 {col} 列出现不支持的标识符或变量: {word!r}（合法变量仅为 A, B, C, D, X, Y, M）"
