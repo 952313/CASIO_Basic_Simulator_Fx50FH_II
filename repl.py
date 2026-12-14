@@ -36,7 +36,7 @@ from parser import parse_fx50_to_ast
 HELP_TEXT = """CASIO FX-50 / BASIC 交互解释器帮助:
 - 赋值与变量: 0->A（返回设置的值；合法变量仅 A, B, C, D, X, Y, M）
 - 比较运算: A=1、A=0 等返回 1（真）或 0（假），无 True/False
-- 分数显示: ⌟ 创建分数，默认显示真分数、带分数或整数；/ 的结果保持小数
+- 分数显示: ⌟ 或 ┘ 创建分数，默认显示真分数、带分数或整数；/ 的结果保持小数
 - 指数与根号: ²、³、⁻¹（倒数）、³√（立方根）；也支持 sqrt(x)
 - 清除寄存器: 直接输入 ClrMemory 重置所有变量与 Ans；非严格模式另支持 ClrMem/ClearMemory/ClearMem
 - 简写与函数: 支持 .1 写法、3AB（隐式乘法，数字在变量前）、sin(30->A 省略末尾右括号、log(base, x)、Pol(x, y)、Rec(r, θ)、π、e、Ran#、Ans
@@ -50,7 +50,7 @@ HELP_TEXT = """CASIO FX-50 / BASIC 交互解释器帮助:
 CHARS_TEXT = """CASIO BASIC 常用特殊字符与符号速查（可直接复制）:
 - 赋值与流转: ->  ➡  =>  ?
 - 显示与分隔: ◢（暂停显示）  :（语句分隔）
-- 算术与乘方: +  -  −  *  /  ^  ²  ³  ⁻¹  √ / ³√ / sqrt（开方）  ⌟（分数符）  ⁄  ／
+- 算术与乘方: +  -  −  *  /  ^  ²  ³  ⁻¹  √ / ³√ / sqrt（开方）  ⌟ / ┘（分数符）  ⁄  ／
 - 组合与科学计数: nCr  nPr  Exp
 - 常数与随机数: π  e  Ran#  Ans
 - 比较与逻辑: =  <>  ≠  <=  ≤  >=  ≥  And  Or  Not

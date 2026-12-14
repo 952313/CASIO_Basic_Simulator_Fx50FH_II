@@ -28,6 +28,7 @@ from config import (
     CONSTANTS,
     DISP_CHAR,
     FRAC_CHAR,
+    FRAC_CHARS,
     FRACTION_SLASHES,
     KEYWORDS,
     MODE_COMMANDS,
@@ -91,7 +92,7 @@ def tokenize(source: str) -> List[Token]:
             advance(1)
             continue
 
-        if ch == FRAC_CHAR:
+        if ch in FRAC_CHARS:
             tokens.append(Token("FRAC_OP", FRAC_CHAR, line, col))
             advance(1)
             continue

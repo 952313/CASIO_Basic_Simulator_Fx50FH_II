@@ -116,6 +116,7 @@ MULTI_CHAR_OPS = [
 
 DISP_CHAR = "◢"
 FRAC_CHAR = "⌟"
+FRAC_CHARS: Set[str] = {FRAC_CHAR, "┘"}
 FRACTION_SLASHES: Set[str] = {"⁄", "／"}
 
 PAREN_AUTO_CLOSE_KINDS: Set[str] = {
@@ -201,7 +202,7 @@ def tokenize(source: str) -> List[Token]:
             advance(1)
             continue
 
-        if ch == FRAC_CHAR:
+        if ch in FRAC_CHARS:
             tokens.append(Token("FRAC_OP", FRAC_CHAR, line, col))
             advance(1)
             continue
@@ -2334,7 +2335,7 @@ HELP_TEXT = """CASIO FX-50 / BASIC 交互解释器帮助:
 CHARS_TEXT = """CASIO BASIC 常用特殊字符与符号速查（可直接复制）:
 - 赋值与流转: ->  ➡  =>  ?
 - 显示与分隔: ◢（暂停显示）  :（语句分隔）
-- 算术与乘方: +  -  −  *  /  ^  ²  ³  ⁻¹  √ / ³√ / sqrt（开方）  ⌟（分数符）  ⁄  ／
+- 算术与乘方: +  -  −  *  /  ^  ²  ³  ⁻¹  √ / ³√ / sqrt（开方）  ⌟ / ┘（分数符）  ⁄  ／
 - 组合与科学计数: nCr  nPr  Exp
 - 常数与随机数: π  e  Ran#  Ans
 - 比较与逻辑: =  <>  ≠  <=  ≤  >=  ≥  And  Or  Not

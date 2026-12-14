@@ -48,6 +48,12 @@ class FractionBehaviorTests(unittest.TestCase):
         self.assertIsInstance(interpreter.ans, FractionValue)
         self.assertEqual(output[-1], "2⌟1⌟2")
 
+    def test_fraction_separator_alias_is_supported_in_main_interpreter(self) -> None:
+        interpreter, output = self.run_expression("1┘2")
+
+        self.assertIsInstance(interpreter.ans, FractionValue)
+        self.assertEqual(output[-1], "1⌟2")
+
     def test_fraction_arithmetic_with_integers_remains_fractional(self) -> None:
         cases = {
             "1⌟2+1": "1⌟1⌟2",
@@ -183,6 +189,12 @@ class FractionBehaviorTests(unittest.TestCase):
             with self.subTest(expression=expression):
                 _, output = self.run_standalone_expression(expression)
                 self.assertEqual(output[-1], expected)
+
+    def test_fraction_separator_alias_is_supported_in_standalone_interpreter(self) -> None:
+        interpreter, output = self.run_standalone_expression("1┘2")
+
+        self.assertIsInstance(interpreter.ans, StandaloneFractionValue)
+        self.assertEqual(output[-1], "1⌟2")
 
     def test_standalone_interpreter_keeps_fifteen_significant_digits(self) -> None:
         interpreter, _ = self.run_standalone_expression("1/3")

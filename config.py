@@ -107,6 +107,7 @@ MULTI_CHAR_OPS = [
 
 DISP_CHAR = "◢"
 FRAC_CHAR = "⌟"
+FRAC_CHARS: Set[str] = {FRAC_CHAR, "┘"}
 FRACTION_SLASHES: Set[str] = {"⁄", "／"}
 
 PAREN_AUTO_CLOSE_KINDS: Set[str] = {

@@ -128,7 +128,7 @@ B◢
 支持整数、小数、科学计数法和 `.1` 形式的小数。常用运算包括：
 
 - 算术：`+`、`-`、`−`、`*`、`×`、`/`、`÷`、`^`、`²`、`³`、`⁻¹`、`Exp`。
-- 分数：`⌟`，例如 `1⌟2` 表示二分之一。
+- 分数：`⌟` 或 `┘`，例如 `1⌟2` 或 `1┘2` 都表示二分之一。输入 `┘` 后，结果仍按标准分数符 `⌟` 显示。
 - 根号：`√`、`n√`、`³√`、`sqrt(x)`，例如 `√(1⌟4)`、`³√8` 或 `sqrt(4)`。
 - 比较：`=`、`<>` / `≠`、`<`、`<=` / `≤`、`>`、`>=` / `≥`。比较结果为 `1` 或 `0`。
 - 逻辑：`And`、`Or`、`Not`。
@@ -145,7 +145,7 @@ B◢
 
 ### 分数与小数规则
 
-- 使用 `⌟` 构建的数值具有分数类型；显示时约分，结果为整数时显示整数，大于 1 时显示带分数，小于 1 时显示真分数。例如 `1⌟2`、`5⌟2`（显示为 `2⌟1⌟2`）。
+- 使用 `⌟` 或 `┘` 构建的数值具有分数类型；显示时约分，结果为整数时显示整数，大于 1 时显示带分数，小于 1 时显示真分数。例如 `1⌟2` / `1┘2`、`5⌟2`（显示为 `2⌟1⌟2`）。输入 `┘` 后结果统一使用 `⌟` 显示。
 - 分数与整数或其他分数做四则运算、整数次幂时，尽量保持精确分数；例如 `1⌟2+1` 得到 `1⌟1⌟2`。
 - 分数与非整数小数混合运算时，结果为小数；例如 `1⌟2*0.3` 得到 `0.15`。
 - 普通除号 `/` 的结果是小数；但已经构建好的分数与整数继续用 `/` 运算时保留分数，例如 `1⌟2/10` 得到 `1⌟20`。
@@ -299,7 +299,7 @@ Strict mode rejects nested `If`, `While`, and `For` structures. Non-strict mode 
 Integer, decimal, scientific-notation, and leading-dot decimal literals such as `.1` are supported. Common operations include:
 
 - Arithmetic: `+`, `-`, `−`, `*`, `×`, `/`, `÷`, `^`, `²`, `³`, `⁻¹`, and `Exp`.
-- Fractions: `⌟`, for example `1⌟2` represents one half.
+- Fractions: `⌟` or `┘`; for example, both `1⌟2` and `1┘2` represent one half. Results use the standard `⌟` display symbol.
 - Roots: `√`, `n√`, `³√`, and `sqrt(x)`, for example `√(1⌟4)`, `³√8`, or `sqrt(4)`.
 - Comparisons: `=`, `<>` / `≠`, `<`, `<=` / `≤`, `>`, and `>=` / `≥`. Comparisons return `1` or `0`.
 - Logic: `And`, `Or`, and `Not`.
@@ -316,7 +316,7 @@ Function arguments can be enclosed in parentheses. Some calls allow the final cl
 
 ### Fraction and decimal behavior
 
-- Values constructed with `⌟` have a fraction type. They are reduced for display; integer results display as integers, values greater than 1 display as mixed numbers, and values below 1 display as proper fractions. For example, `1⌟2` and `5⌟2` (displayed as `2⌟1⌟2`).
+- Values constructed with `⌟` or `┘` have a fraction type. They are reduced for display; integer results display as integers, values greater than 1 display as mixed numbers, and values below 1 display as proper fractions. For example, `1⌟2` / `1┘2` and `5⌟2` (displayed as `2⌟1⌟2`). The output uses `⌟` consistently.
 - Arithmetic and integer powers between fractions and integers or other fractions remain exact fractions where possible. For example, `1⌟2+1` produces `1⌟1⌟2`.
 - Mixing a fraction with a non-integer decimal produces a decimal result. For example, `1⌟2*0.3` produces `0.15`.
 - Ordinary division (`/`) produces a decimal. However, applying `/` to an already constructed fraction and an integer preserves the fraction, for example `1⌟2/10` produces `1⌟20`.
