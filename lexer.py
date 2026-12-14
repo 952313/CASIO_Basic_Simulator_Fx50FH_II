@@ -116,6 +116,11 @@ def tokenize(source: str) -> List[Token]:
             advance(1)
             continue
 
+        if source.startswith("⁻¹", i):
+            tokens.append(Token("INVERSE", "⁻¹", line, col))
+            advance(2)
+            continue
+
         if ch == "π":
             tokens.append(Token("CONST", "π", line, col))
             advance(1)
@@ -200,6 +205,7 @@ def tokenize(source: str) -> List[Token]:
         single_map = {
             "+": "PLUS",
             "-": "MINUS",
+            "−": "MINUS",
             "*": "STAR",
             "×": "STAR",
             "/": "SLASH",

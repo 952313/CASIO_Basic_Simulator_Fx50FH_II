@@ -732,8 +732,6 @@ class FX50Interpreter:
             elif mode == "NORM":
                 self.display_mode = "NORM2" if param_val == 2 else "NORM1"
                 self.display_digits = None
-            elif mode == "CLS":
-                self._stdout("[CLS]")
             self._log_stmt_debug(before, stmt, touched, ans_touched, extra_note)
             return
 
@@ -1101,6 +1099,20 @@ class FX50Interpreter:
         return result
 
     def _eval_func(self, fname: str, args: List[NumVal], line: Any) -> NumVal:
+        if fname == "ClrMemoryAlias":
+            if self.strict_real_calc:
+                raise RuntimeError(
+                    f"第 {line} 行 [真实模式-严格] 不允许使用 ClrMemory 别名"
+                )
+            fname = "ClrMemory"
+
+        if fname == "ClrMemory":
+            if args:
+                raise RuntimeError(f"第 {line} 行 ClrMemory 不需要参数")
+            for name in self.vars:
+                self.vars[name] = self._make_num("0")
+            return self._set_ans("0")
+
         if fname == "Abs" and len(args) == 1:
             if isinstance(args[0], FractionValue):
                 return self._set_ans(self._fraction_result(abs(args[0].value)))

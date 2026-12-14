@@ -217,6 +217,113 @@ class FractionBehaviorTests(unittest.TestCase):
         self.assertIsInstance(interpreter.ans, Decimal)
         self.assertNotIsInstance(interpreter.ans, FractionValue)
 
+    def test_inverse_superscript_cube_root_and_unicode_minus(self) -> None:
+        cases = {
+            "2⁻¹": "0.5",
+            "³√8": "2",
+            "1−2": "-1",
+        }
+        for expression, expected in cases.items():
+            with self.subTest(expression=expression):
+                _, output = self.run_expression(expression)
+                self.assertEqual(output[-1], expected)
+
+    def test_other_superscripts_and_cls_are_not_recognized(self) -> None:
+        for expression in ("2⁹", "2⁴", "Cls"):
+            with self.subTest(expression=expression):
+                with self.assertRaises(SyntaxError):
+                    self.run_expression(expression)
+
+    def test_clear_memory_clears_all_variables_and_ans(self) -> None:
+        interpreter, output = self.run_expression(
+            "5→A:3⌟2→B:ClrMemory"
+        )
+
+        self.assertTrue(all(value == Decimal(0) for value in interpreter.vars.values()))
+        self.assertEqual(interpreter.ans, Decimal(0))
+        self.assertEqual(output[-1], "0")
+
+    def test_clear_memory_aliases_are_silent_only_outside_strict_mode(self) -> None:
+        aliases = ("ClrMem", "ClearMemory", "ClearMem")
+        for alias in aliases:
+            with self.subTest(alias=alias):
+                output: list[str] = []
+                interpreter = FX50Interpreter(
+                    friendly=False,
+                    strict_real_calc=False,
+                    stdout_sink=output.append,
+                )
+                interpreter.vars["A"] = Decimal(7)
+                interpreter.run(parse_fx50_to_ast(alias))
+                self.assertEqual(interpreter.vars["A"], Decimal(0))
+                self.assertEqual(output, ["0"])
+
+                strict_interpreter = FX50Interpreter(
+                    friendly=False,
+                    strict_real_calc=True,
+                    stdout_sink=lambda _: None,
+                )
+                with self.assertRaisesRegex(RuntimeError, "不允许使用 ClrMemory 别名"):
+                    strict_interpreter.run(parse_fx50_to_ast(alias))
+
+    def test_canonical_clear_memory_is_allowed_in_strict_mode(self) -> None:
+        interpreter = FX50Interpreter(
+            friendly=False,
+            strict_real_calc=True,
+            stdout_sink=lambda _: None,
+        )
+        interpreter.vars["A"] = Decimal(7)
+
+        interpreter.run(parse_fx50_to_ast("ClrMemory"))
+
+        self.assertEqual(interpreter.vars["A"], Decimal(0))
+        self.assertEqual(interpreter.ans, Decimal(0))
+
+    def test_standalone_interpreter_supports_new_syntax_and_clear_memory(self) -> None:
+        cases = {
+            "2⁻¹◢": "[DISP]0.5",
+            "³√8◢": "[DISP]2",
+            "1−2◢": "[DISP]-1",
+        }
+        for expression, expected in cases.items():
+            with self.subTest(expression=expression):
+                _, output = self.run_standalone_expression(expression)
+                self.assertEqual(output[-1], expected)
+
+        interpreter, output = self.run_standalone_expression(
+            "5→A:3⌟2→B:ClrMemory"
+        )
+        self.assertEqual(interpreter.vars["A"], Decimal(0))
+        self.assertEqual(interpreter.vars["B"], Decimal(0))
+        self.assertEqual(interpreter.ans, Decimal(0))
+        self.assertEqual(output[-1], "0")
+
+    def test_standalone_clear_memory_aliases_follow_strict_mode(self) -> None:
+        for alias in ("ClrMem", "ClearMemory", "ClearMem"):
+            with self.subTest(alias=alias):
+                output: list[str] = []
+                interpreter = StandaloneFX50Interpreter(
+                    strict_real_calc=False,
+                    stdout_sink=output.append,
+                )
+                interpreter.vars["A"] = Decimal(7)
+                interpreter.run(parse_standalone_fx50(alias))
+                self.assertEqual(interpreter.vars["A"], Decimal(0))
+                self.assertEqual(output, ["0"])
+
+                strict_interpreter = StandaloneFX50Interpreter(
+                    strict_real_calc=True,
+                    stdout_sink=lambda _: None,
+                )
+                with self.assertRaisesRegex(RuntimeError, "不允许使用 ClrMemory 别名"):
+                    strict_interpreter.run(parse_standalone_fx50(alias))
+
+    def test_standalone_rejects_unsupported_superscripts_and_cls(self) -> None:
+        for expression in ("2⁹", "2⁴", "Cls"):
+            with self.subTest(expression=expression):
+                with self.assertRaises(SyntaxError):
+                    self.run_standalone_expression(expression)
+
 
 if __name__ == "__main__":
     unittest.main()

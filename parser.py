@@ -154,7 +154,7 @@ class Parser:
         if self.match("MODE_CMD"):
             cmd_tok = self.eat("MODE_CMD")
             param: Optional[Dict[str, Any]] = None
-            if cmd_tok.value != "CLS" and self.match("NUMBER", "VAR", "LPAREN"):
+            if self.match("NUMBER", "VAR", "LPAREN"):
                 param = self.parse_primary()
             return {
                 "type": "ModeStmt",
@@ -534,6 +534,23 @@ class Parser:
         return node
 
     def parse_nth_root_or_power(self) -> Dict[str, Any]:
+        if self.match("CUBED") and self.peek().kind == "SQRT":
+            cu_tok = self.eat("CUBED")
+            sqrt_tok = self.eat("SQRT")
+            operand = self.parse_unary()
+            return {
+                "type": "NthRootExpr",
+                "line": sqrt_tok.line,
+                "col": sqrt_tok.col,
+                "index": {
+                    "type": "NumberLit",
+                    "value": "3",
+                    "line": cu_tok.line,
+                    "col": cu_tok.col,
+                },
+                "operand": operand,
+            }
+
         if self.match("NUMBER", "VAR", "LPAREN") and self.peek().kind == "SQRT":
             index_node = self.parse_primary()
             sqrt_tok = self.eat("SQRT")
@@ -595,6 +612,27 @@ class Parser:
                         "col": cu_tok.col,
                     },
                 }
+            elif self.match("INVERSE"):
+                inverse_tok = self.eat("INVERSE")
+                node = {
+                    "type": "BinaryOp",
+                    "op": "^",
+                    "line": inverse_tok.line,
+                    "col": inverse_tok.col,
+                    "left": node,
+                    "right": {
+                        "type": "UnaryOp",
+                        "op": "-",
+                        "line": inverse_tok.line,
+                        "col": inverse_tok.col,
+                        "operand": {
+                            "type": "NumberLit",
+                            "value": "1",
+                            "line": inverse_tok.line,
+                            "col": inverse_tok.col,
+                        },
+                    },
+                }
             else:
                 break
         return node
@@ -633,7 +671,7 @@ class Parser:
                         self.eat("COMMA")
                         args.append(self.parse_expr())
                 self._consume_optional_rparen()
-            else:
+            elif func_tok.value not in {"ClrMemory", "ClrMemoryAlias"}:
                 args.append(self.parse_unary())
 
             if func_tok.value == "sqrt":

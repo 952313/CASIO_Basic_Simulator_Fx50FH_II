@@ -59,7 +59,6 @@ MODE_COMMANDS = {
     "deg": "DEG",
     "rad": "RAD",
     "gra": "GRA",
-    "cls": "CLS",
 }
 
 BUILTIN_FUNCS = {
@@ -77,6 +76,10 @@ BUILTIN_FUNCS = {
     "abs": "Abs",
     "pol": "Pol",
     "rec": "Rec",
+    "clrmemory": "ClrMemory",
+    "clrmem": "ClrMemoryAlias",
+    "clearmemory": "ClrMemoryAlias",
+    "clearmem": "ClrMemoryAlias",
 }
 
 CONSTANTS = {

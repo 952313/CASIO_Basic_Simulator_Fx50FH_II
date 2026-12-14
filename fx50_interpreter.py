@@ -68,7 +68,6 @@ MODE_COMMANDS = {
     "deg": "DEG",
     "rad": "RAD",
     "gra": "GRA",
-    "cls": "CLS",
 }
 
 BUILTIN_FUNCS = {
@@ -86,6 +85,10 @@ BUILTIN_FUNCS = {
     "abs": "Abs",
     "pol": "Pol",
     "rec": "Rec",
+    "clrmemory": "ClrMemory",
+    "clrmem": "ClrMemoryAlias",
+    "clearmemory": "ClrMemoryAlias",
+    "clearmem": "ClrMemoryAlias",
 }
 
 CONSTANTS = {
@@ -223,6 +226,11 @@ def tokenize(source: str) -> List[Token]:
             advance(1)
             continue
 
+        if source.startswith("⁻¹", i):
+            tokens.append(Token("INVERSE", "⁻¹", line, col))
+            advance(2)
+            continue
+
         if ch == "π":
             tokens.append(Token("CONST", "π", line, col))
             advance(1)
@@ -307,6 +315,7 @@ def tokenize(source: str) -> List[Token]:
         single_map = {
             "+": "PLUS",
             "-": "MINUS",
+            "−": "MINUS",
             "*": "STAR",
             "×": "STAR",
             "/": "SLASH",
@@ -466,7 +475,7 @@ class Parser:
         if self.match("MODE_CMD"):
             cmd_tok = self.eat("MODE_CMD")
             param: Optional[Dict[str, Any]] = None
-            if cmd_tok.value != "CLS" and self.match("NUMBER", "VAR", "LPAREN"):
+            if self.match("NUMBER", "VAR", "LPAREN"):
                 param = self.parse_primary()
             return {
                 "type": "ModeStmt",
@@ -846,6 +855,23 @@ class Parser:
         return node
 
     def parse_nth_root_or_power(self) -> Dict[str, Any]:
+        if self.match("CUBED") and self.peek().kind == "SQRT":
+            cu_tok = self.eat("CUBED")
+            sqrt_tok = self.eat("SQRT")
+            operand = self.parse_unary()
+            return {
+                "type": "NthRootExpr",
+                "line": sqrt_tok.line,
+                "col": sqrt_tok.col,
+                "index": {
+                    "type": "NumberLit",
+                    "value": "3",
+                    "line": cu_tok.line,
+                    "col": cu_tok.col,
+                },
+                "operand": operand,
+            }
+
         if self.match("NUMBER", "VAR", "LPAREN") and self.peek().kind == "SQRT":
             index_node = self.parse_primary()
             sqrt_tok = self.eat("SQRT")
@@ -907,6 +933,27 @@ class Parser:
                         "col": cu_tok.col,
                     },
                 }
+            elif self.match("INVERSE"):
+                inverse_tok = self.eat("INVERSE")
+                node = {
+                    "type": "BinaryOp",
+                    "op": "^",
+                    "line": inverse_tok.line,
+                    "col": inverse_tok.col,
+                    "left": node,
+                    "right": {
+                        "type": "UnaryOp",
+                        "op": "-",
+                        "line": inverse_tok.line,
+                        "col": inverse_tok.col,
+                        "operand": {
+                            "type": "NumberLit",
+                            "value": "1",
+                            "line": inverse_tok.line,
+                            "col": inverse_tok.col,
+                        },
+                    },
+                }
             else:
                 break
         return node
@@ -945,7 +992,7 @@ class Parser:
                         self.eat("COMMA")
                         args.append(self.parse_expr())
                 self._consume_optional_rparen()
-            else:
+            elif func_tok.value not in {"ClrMemory", "ClrMemoryAlias"}:
                 args.append(self.parse_unary())
 
             if func_tok.value == "sqrt":
@@ -1759,8 +1806,6 @@ class FX50Interpreter:
             elif mode == "NORM":
                 self.display_mode = "NORM2" if param_val == 2 else "NORM1"
                 self.display_digits = None
-            elif mode == "CLS":
-                self._stdout("[CLS]")
             self._log_stmt_debug(before, stmt, touched, ans_touched, extra_note)
             return
 
@@ -2130,6 +2175,20 @@ class FX50Interpreter:
         return result
 
     def _eval_func(self, fname: str, args: List[NumVal], line: Any) -> NumVal:
+        if fname == "ClrMemoryAlias":
+            if self.strict_real_calc:
+                raise RuntimeError(
+                    f"第 {line} 行 [真实模式-严格] 不允许使用 ClrMemory 别名"
+                )
+            fname = "ClrMemory"
+
+        if fname == "ClrMemory":
+            if args:
+                raise RuntimeError(f"第 {line} 行 ClrMemory 不需要参数")
+            for name in self.vars:
+                self.vars[name] = self._make_num("0")
+            return self._set_ans("0")
+
         if fname == "Abs" and len(args) == 1:
             if isinstance(args[0], FractionValue):
                 return self._set_ans(self._fraction_result(abs(args[0].value)))
@@ -2261,7 +2320,9 @@ class FX50Interpreter:
 HELP_TEXT = """CASIO FX-50 / BASIC 交互解释器帮助:
 - 赋值与变量: 0->A（返回设置的值；合法变量仅 A, B, C, D, X, Y, M）
 - 比较运算: A=1、A=0 等返回 1（真）或 0（假），无 True/False
-- 简写与函数: 支持 .1 写法、sqrt(x)/√x、sin(30->A 省略末尾右括号、log(base, x)、Pol(x, y)、Rec(r, θ)、π、e、Ran#、Ans
+- 指数与根号: ²、³、⁻¹（倒数）、³√（立方根）；也支持 sqrt(x)
+- 清除寄存器: 直接输入 ClrMemory 重置所有变量与 Ans；非严格模式另支持 ClrMem/ClearMemory/ClearMem
+- 简写与函数: 支持 .1 写法、sin(30->A 省略末尾右括号、log(base, x)、Pol(x, y)、Rec(r, θ)、π、e、Ran#、Ans
 - 严格模式: STRICT ON / STRICT OFF（真实模式-严格：嵌套 If/While/For 与 Int() 直接报错；普通模拟模式在允许警告时仅警告 1 次）
 - 警告开关: WARN ON / WARN OFF（控制非原版严格指令/嵌套警告输出）
 - 输入默认值: ?->变量 提示 "请输入 变量名 [默认值]: "，直接回车保留原值
@@ -2272,11 +2333,11 @@ HELP_TEXT = """CASIO FX-50 / BASIC 交互解释器帮助:
 CHARS_TEXT = """CASIO BASIC 常用特殊字符与符号速查（可直接复制）:
 - 赋值与流转: ->  ➡  =>  ?
 - 显示与分隔: ◢（暂停显示）  :（语句分隔）
-- 算术与乘方: +  -  *  /  ^  ²（平方）  ³（立方）  √ / sqrt（开方/n√）  ⌟（分数符）  ⁄  ／
+- 算术与乘方: +  -  −  *  /  ^  ²  ³  ⁻¹  √ / ³√ / sqrt（开方）  ⌟（分数符）  ⁄  ／
 - 组合与科学计数: nCr  nPr  Exp
 - 常数与随机数: π  e  Ran#  Ans
 - 比较与逻辑: =  <>  ≠  <=  ≤  >=  ≥  And  Or  Not
-- 函数与坐标: sin  cos  tan  sin-1  cos-1  tan-1  log  ln  Rnd  Int  Abs  Pol  Rec
+- 函数与坐标: sin  cos  tan  sin-1  cos-1  tan-1  log  ln  Rnd  Int  Abs  Pol  Rec  ClrMemory
 - 简写示例: .1（等同 0.1）、sin(30->A（行末/箭头前可省略末尾 ')'）"""
 
 VALID_DEBUG_LEVELS = {"NORMAL", "ALL", "EXTRA", "OFF"}

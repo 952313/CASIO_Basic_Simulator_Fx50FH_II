@@ -127,15 +127,17 @@ B◢
 
 支持整数、小数、科学计数法和 `.1` 形式的小数。常用运算包括：
 
-- 算术：`+`、`-`、`*`、`×`、`/`、`÷`、`^`、`²`、`³`、`Exp`。
+- 算术：`+`、`-`、`−`、`*`、`×`、`/`、`÷`、`^`、`²`、`³`、`⁻¹`、`Exp`。
 - 分数：`⌟`，例如 `1⌟2` 表示二分之一。
-- 根号：`√`、`n√`、`sqrt(x)`，例如 `√(1⌟4)` 或 `sqrt(4)`。
+- 根号：`√`、`n√`、`³√`、`sqrt(x)`，例如 `√(1⌟4)`、`³√8` 或 `sqrt(4)`。
 - 比较：`=`、`<>` / `≠`、`<`、`<=` / `≤`、`>`、`>=` / `≥`。比较结果为 `1` 或 `0`。
 - 逻辑：`And`、`Or`、`Not`。
 - 组合：`nCr`、`nPr`。
 - 隐式乘法：例如 `2π` 或 `3(A+1)`。
 
-可用函数：`log`、`ln`、`sqrt`、`Rnd`、`Int`、`sin`、`cos`、`tan`、`sin-1`、`cos-1`、`tan-1`、`Abs`、`Pol`、`Rec`。支持常量 `π` / `pi`、`e`、`Ran#` 和 `Ans`。
+可用函数：`log`、`ln`、`sqrt`、`Rnd`、`Int`、`sin`、`cos`、`tan`、`sin-1`、`cos-1`、`tan-1`、`Abs`、`Pol`、`Rec`、`ClrMemory`。直接输入 `ClrMemory` 即可将所有变量及 `Ans` 清零，无需括号。非严格模式还接受 `ClrMem`、`ClearMemory`、`ClearMem` 三个别名；严格模式不允许使用这些别名。支持常量 `π` / `pi`、`e`、`Ran#` 和 `Ans`。
+
+角标 `⁻¹` 只支持作为后缀使用，表示乘方 `^(-1)`，例如 `2⁻¹` 等同于 `2^(-1)`。`³√` 表示立方根。除已有的 `²`、`³` 以及新增的 `⁻¹` 外，不支持其他数字角标；例如 `2⁹` 会报语法错误，应写作 `2^(9)`。
 
 三角函数使用当前角度模式。可用 `Deg`、`Rad`、`Gra` 切换角度单位。`Pol(x,y)` 和 `Rec(r,θ)` 会读写 `X`、`Y` 寄存器。
 
@@ -154,7 +156,7 @@ B◢
 ### 显示、调试与限制
 
 - 启动时显示模式为 `Norm 2`。
-- 支持 `Fix n`、`Sci n`、`Norm 1`、`Norm 2` 设置显示格式；`Deg`、`Rad`、`Gra` 设置角度模式；`Cls` 输出清屏标记。
+- 支持 `Fix n`、`Sci n`、`Norm 1`、`Norm 2` 设置显示格式；`Deg`、`Rad`、`Gra` 设置角度模式。
 - 调试级别：`OFF` 不输出调试信息；`NORMAL` 显示分支等概要；`ALL` 显示语句执行后的寄存器快照；`EXTRA` 还记录表达式求值信息，并写入 `debug.txt`。
 - 合法变量受白名单限制；不支持的变量或标识符会产生语法错误。
 - 严格真实计算器模式禁止嵌套控制结构和 `Int()`；具体限制及警告行为可通过 `STRICT`、`WARN` 控制。
@@ -296,15 +298,17 @@ Strict mode rejects nested `If`, `While`, and `For` structures. Non-strict mode 
 
 Integer, decimal, scientific-notation, and leading-dot decimal literals such as `.1` are supported. Common operations include:
 
-- Arithmetic: `+`, `-`, `*`, `×`, `/`, `÷`, `^`, `²`, `³`, and `Exp`.
+- Arithmetic: `+`, `-`, `−`, `*`, `×`, `/`, `÷`, `^`, `²`, `³`, `⁻¹`, and `Exp`.
 - Fractions: `⌟`, for example `1⌟2` represents one half.
-- Roots: `√`, `n√`, and `sqrt(x)`, for example `√(1⌟4)` or `sqrt(4)`.
+- Roots: `√`, `n√`, `³√`, and `sqrt(x)`, for example `√(1⌟4)`, `³√8`, or `sqrt(4)`.
 - Comparisons: `=`, `<>` / `≠`, `<`, `<=` / `≤`, `>`, and `>=` / `≥`. Comparisons return `1` or `0`.
 - Logic: `And`, `Or`, and `Not`.
 - Combinatorics: `nCr` and `nPr`.
 - Implicit multiplication: for example, `2π` or `3(A+1)`.
 
-Available functions: `log`, `ln`, `sqrt`, `Rnd`, `Int`, `sin`, `cos`, `tan`, `sin-1`, `cos-1`, `tan-1`, `Abs`, `Pol`, and `Rec`. Constants include `π` / `pi`, `e`, `Ran#`, and `Ans`.
+Available functions: `log`, `ln`, `sqrt`, `Rnd`, `Int`, `sin`, `cos`, `tan`, `sin-1`, `cos-1`, `tan-1`, `Abs`, `Pol`, `Rec`, and `ClrMemory`. Enter `ClrMemory` without parentheses to reset every variable and `Ans` to zero. The aliases `ClrMem`, `ClearMemory`, and `ClearMem` are accepted only in non-strict mode; strict mode rejects them. Constants include `π` / `pi`, `e`, `Ran#`, and `Ans`.
+
+The superscript `⁻¹` is supported only as a postfix and means exponentiation by `-1`, so `2⁻¹` is equivalent to `2^(-1)`. `³√` denotes the cube root. Apart from the existing `²` and `³` and the new `⁻¹`, other superscript digits are not supported; for example, `2⁹` is a syntax error and should be written as `2^(9)`.
 
 Trigonometric functions use the current angle mode. Use `Deg`, `Rad`, or `Gra` to change angle units. `Pol(x,y)` and `Rec(r,θ)` read and write the `X` and `Y` registers.
 
@@ -323,7 +327,7 @@ Function arguments can be enclosed in parentheses. Some calls allow the final cl
 ### Display modes, debugging, and limitations
 
 - The initial display mode is `Norm 2`.
-- `Fix n`, `Sci n`, `Norm 1`, and `Norm 2` configure number display. `Deg`, `Rad`, and `Gra` configure angle units. `Cls` emits a clear-screen marker.
+- `Fix n`, `Sci n`, `Norm 1`, and `Norm 2` configure number display. `Deg`, `Rad`, and `Gra` configure angle units.
 - Debug levels: `OFF` emits no debug details; `NORMAL` shows summaries such as branch decisions; `ALL` shows register snapshots after statements; `EXTRA` also records expression evaluations and writes to `debug.txt`.
 - Variables are restricted to the configured whitelist. Unsupported variables or identifiers result in syntax errors.
 - Strict real-calculator mode prohibits nested control structures and `Int()`. Use `STRICT` and `WARN` to control these restrictions and warnings.
