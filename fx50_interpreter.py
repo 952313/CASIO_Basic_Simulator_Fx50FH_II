@@ -429,6 +429,16 @@ class Parser:
     def parse_program(self) -> Dict[str, Any]:
         start = self.current
         body = self.parse_block(stop_kinds={"EOF"})
+        if (
+            len(body) >= 2
+            and body[-1].get("type") == "DispStmt"
+            and body[-1].get("expr") is None
+            and body[-2].get("type") in {"AssignStmt", "InputStmt"}
+        ):
+            stmt = body[-1]
+            raise SyntaxError(
+                f"第 {stmt['line']} 行第 {stmt['col']} 列末尾的 '◢' 多余；表达式结果会自动显示"
+            )
         return {
             "type": "Program",
             "line": start.line,
@@ -438,13 +448,26 @@ class Parser:
 
     def parse_block(self, stop_kinds: set[str]) -> List[Dict[str, Any]]:
         stmts: List[Dict[str, Any]] = []
+        previous_stmt_type: Optional[str] = None
         while True:
+            had_separator = self.match("SEP")
             self.skip_seps()
             if self.current.kind in stop_kinds or self.match("EOF"):
                 break
             stmt = self.parse_statement()
             if stmt is not None:
+                if (
+                    stmt.get("type") == "DispStmt"
+                    and (
+                        previous_stmt_type == "DispStmt"
+                        and not had_separator
+                    )
+                ):
+                    raise SyntaxError(
+                        f"第 {stmt['line']} 行第 {stmt['col']} 列末尾的 '◢' 多余；表达式结果会自动显示"
+                    )
                 stmts.append(stmt)
+                previous_stmt_type = stmt.get("type")
         return stmts
 
     def parse_statement(self) -> Optional[Dict[str, Any]]:
@@ -1655,6 +1678,8 @@ class FX50Interpreter:
             ) from sig
         finally:
             self._close_debug_file()
+        if body and body[-1].get("type") not in {"DispStmt", "ModeStmt"}:
+            self._stdout(self._format_display(self.ans))
         return self.ans
 
     def _exec_block(self, stmts: List[Dict[str, Any]], start_idx: int = 0) -> None:
@@ -1906,9 +1931,8 @@ class FX50Interpreter:
             return
 
         if stype == "ExprStmt":
-            val = self._set_ans(self.eval_expr(stmt["expr"], update_ans=False))
+            self._set_ans(self.eval_expr(stmt["expr"], update_ans=False))
             ans_touched = True
-            self._stdout(self._format_display(val))
             self._log_stmt_debug(before, stmt, touched, ans_touched, extra_note)
             return
 
@@ -2294,9 +2318,6 @@ class FX50Interpreter:
             theta = self._non_fraction_num(self._from_radians(math.atan2(y, x)))
             self.vars["X"] = r
             self.vars["Y"] = theta
-            self._stdout(
-                f"[Pol -> r={self._format_display(r)}, θ={self._format_display(theta)}]"
-            )
             return self._set_ans(r)
 
         if fname == "Rec":
@@ -2308,9 +2329,6 @@ class FX50Interpreter:
             y = self._non_fraction_num(r * math.sin(rad))
             self.vars["X"] = x
             self.vars["Y"] = y
-            self._stdout(
-                f"[Rec -> X={self._format_display(x)}, Y={self._format_display(y)}]"
-            )
             return self._set_ans(x)
 
         raise RuntimeError(f"第 {line} 行未知内置函数: {fname}")
@@ -2438,20 +2456,7 @@ def run_repl(
             if not body:
                 continue
 
-            has_explicit_output = any(
-                s.get("type") in {"ExprStmt", "DispStmt", "ModeStmt"} for s in body
-            )
-
-            interp.steps = 0
-            interp._global_labels.clear()
-            interp._collect_global_labels(body)
-            try:
-                interp._exec_block(body)
-            finally:
-                interp._close_debug_file()
-
-            if not has_explicit_output:
-                stdout(interp._format_display(interp.ans))
+            interp.run(ast_obj)
         except Exception as exc:
             stdout(f"错误: {exc}")
 

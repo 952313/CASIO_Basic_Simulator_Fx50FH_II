@@ -106,6 +106,16 @@ class Parser:
     def parse_program(self) -> Dict[str, Any]:
         start = self.current
         body = self.parse_block(stop_kinds={"EOF"})
+        if (
+            len(body) >= 2
+            and body[-1].get("type") == "DispStmt"
+            and body[-1].get("expr") is None
+            and body[-2].get("type") in {"AssignStmt", "InputStmt"}
+        ):
+            stmt = body[-1]
+            raise SyntaxError(
+                f"第 {stmt['line']} 行第 {stmt['col']} 列末尾的 '◢' 多余；表达式结果会自动显示"
+            )
         return {
             "type": "Program",
             "line": start.line,
@@ -115,13 +125,26 @@ class Parser:
 
     def parse_block(self, stop_kinds: set[str]) -> List[Dict[str, Any]]:
         stmts: List[Dict[str, Any]] = []
+        previous_stmt_type: Optional[str] = None
         while True:
+            had_separator = self.match("SEP")
             self.skip_seps()
             if self.current.kind in stop_kinds or self.match("EOF"):
                 break
             stmt = self.parse_statement()
             if stmt is not None:
+                if (
+                    stmt.get("type") == "DispStmt"
+                    and (
+                        previous_stmt_type == "DispStmt"
+                        and not had_separator
+                    )
+                ):
+                    raise SyntaxError(
+                        f"第 {stmt['line']} 行第 {stmt['col']} 列末尾的 '◢' 多余；表达式结果会自动显示"
+                    )
                 stmts.append(stmt)
+                previous_stmt_type = stmt.get("type")
         return stmts
 
     def parse_statement(self) -> Optional[Dict[str, Any]]:

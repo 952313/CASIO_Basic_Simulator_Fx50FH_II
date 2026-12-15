@@ -578,6 +578,8 @@ class FX50Interpreter:
             ) from sig
         finally:
             self._close_debug_file()
+        if body and body[-1].get("type") not in {"DispStmt", "ModeStmt"}:
+            self._stdout(self._format_display(self.ans))
         return self.ans
 
     def _exec_block(self, stmts: List[Dict[str, Any]], start_idx: int = 0) -> None:
@@ -830,9 +832,8 @@ class FX50Interpreter:
             return
 
         if stype == "ExprStmt":
-            val = self._set_ans(self.eval_expr(stmt["expr"], update_ans=False))
+            self._set_ans(self.eval_expr(stmt["expr"], update_ans=False))
             ans_touched = True
-            self._stdout(self._format_display(val))
             self._log_stmt_debug(before, stmt, touched, ans_touched, extra_note)
             return
 
@@ -1216,9 +1217,6 @@ class FX50Interpreter:
             theta = self._non_fraction_num(self._from_radians(math.atan2(y, x)))
             self.vars["X"] = r
             self.vars["Y"] = theta
-            self._stdout(
-                f"[Pol -> r={self._format_display(r)}, θ={self._format_display(theta)}]"
-            )
             return self._set_ans(r)
 
         if fname == "Rec":
@@ -1230,9 +1228,6 @@ class FX50Interpreter:
             y = self._non_fraction_num(r * math.sin(rad))
             self.vars["X"] = x
             self.vars["Y"] = y
-            self._stdout(
-                f"[Rec -> X={self._format_display(x)}, Y={self._format_display(y)}]"
-            )
             return self._set_ans(x)
 
         raise RuntimeError(f"第 {line} 行未知内置函数: {fname}")

@@ -153,19 +153,6 @@ def run_repl(
             if not body:
                 continue
 
-            has_explicit_output = any(
-                s.get("type") in {"ExprStmt", "DispStmt", "ModeStmt"} for s in body
-            )
-
-            interp.steps = 0
-            interp._global_labels.clear()
-            interp._collect_global_labels(body)
-            try:
-                interp._exec_block(body)
-            finally:
-                interp._close_debug_file()
-
-            if not has_explicit_output:
-                stdout(interp._format_display(interp.ans))
+            interp.run(ast_obj)
         except Exception as exc:
             stdout(f"错误: {exc}")

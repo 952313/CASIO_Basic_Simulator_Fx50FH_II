@@ -8,7 +8,11 @@ from fx50_interpreter import (
     FX50Interpreter as StandaloneFX50Interpreter,
     FractionValue as StandaloneFractionValue,
     parse_fx50_to_ast as parse_standalone_fx50,
+    run_direct_script as run_standalone_direct_script,
 )
+from fx50_interpreter import run_repl as run_standalone_repl
+from main import run_direct_script as run_main_direct_script
+from repl import run_repl
 
 
 class FractionBehaviorTests(unittest.TestCase):
@@ -165,6 +169,80 @@ class FractionBehaviorTests(unittest.TestCase):
         with self.assertRaisesRegex(SyntaxError, "只能包含数值表达式"):
             interpreter.run(parse_fx50_to_ast("?->A"))
 
+    def test_repl_outputs_final_assignment_after_explicit_display(self) -> None:
+        output: list[str] = []
+        with patch("builtins.input", side_effect=["1◢2→A", "EXIT"]):
+            with patch("repl.stdout", output.append):
+                run_repl(friendly=False, warnings=False, real_calc_sim=False)
+
+        self.assertEqual(output, ["[DISP]1", "2"])
+
+    def test_standalone_repl_outputs_final_assignment_after_explicit_display(self) -> None:
+        output: list[str] = []
+        script = (
+            "?→A:?→B:?→C:?→D:?→X:?→Y:"
+            "(YB-CX)┘(DB-AX→X◢(C-A Ans)┘B→Y"
+        )
+        with patch(
+            "builtins.input",
+            side_effect=[script, "2 3 8", "1 -1 -1", "EXIT"],
+        ):
+            with patch("fx50_interpreter.stdout", output.append):
+                run_standalone_repl(
+                    friendly=False, warnings=False, real_calc_sim=False
+                )
+
+        self.assertEqual(output, ["[DISP]1", "2"])
+
+    def test_main_direct_script_outputs_final_assignment_after_explicit_display(self) -> None:
+        output: list[str] = []
+        script = (
+            "?→A:?→B:?→C:?→D:?→X:?→Y:"
+            "(YB-CX)┘(DB-AX→X◢(C-A Ans)┘B→Y"
+        )
+        with patch("builtins.input", side_effect=["2", "3", "8", "1", "-1", "-1"]):
+            with patch("main.stdout", output.append):
+                run_main_direct_script(
+                    script,
+                    friendly=False,
+                    warnings=False,
+                    real_calc_sim=False,
+                )
+
+        self.assertEqual(output, ["[DISP]1", "2"])
+
+    def test_standalone_direct_script_outputs_final_assignment_after_explicit_display(self) -> None:
+        output: list[str] = []
+        script = (
+            "?→A:?→B:?→C:?→D:?→X:?→Y:"
+            "(YB-CX)┘(DB-AX→X◢(C-A Ans)┘B→Y"
+        )
+        with patch("builtins.input", side_effect=["2 3 8", "1 -1 -1"]):
+            with patch("fx50_interpreter.stdout", output.append):
+                run_standalone_direct_script(
+                    script,
+                    friendly=False,
+                    warnings=False,
+                    real_calc_sim=False,
+                )
+
+        self.assertEqual(output, ["[DISP]1", "2"])
+
+    def test_extra_trailing_disp_after_return_value_is_rejected(self) -> None:
+        invalid_scripts = ("1◢2◢", "2→A◢")
+        for parse in (parse_fx50_to_ast, parse_standalone_fx50):
+            for script in invalid_scripts:
+                with self.subTest(parser=parse.__module__, script=script):
+                    with self.assertRaisesRegex(SyntaxError, "末尾的 '◢' 多余"):
+                        parse(script)
+
+    def test_disp_statements_separated_by_newline_remain_valid(self) -> None:
+        for parse in (parse_fx50_to_ast, parse_standalone_fx50):
+            with self.subTest(parser=parse.__module__):
+                ast = parse("1◢\n2◢")
+                self.assertEqual(len(ast["body"]), 2)
+                parse("2→A◢3→B")
+
     def test_standalone_interpreter_keeps_its_default_disp_output(self) -> None:
         interpreter, output = self.run_standalone_expression("1⌟2◢")
 
@@ -255,6 +333,20 @@ class FractionBehaviorTests(unittest.TestCase):
         self.assertEqual(interpreter.ans, Decimal(0))
         self.assertEqual(output[-1], "0")
 
+    def test_intermediate_clear_memory_does_not_display_its_return_value(self) -> None:
+        _, output = self.run_expression("ClrMemory:2")
+
+        self.assertEqual(output, ["2"])
+
+    def test_polar_coordinate_functions_do_not_print_intermediate_values(self) -> None:
+        for expression in ("Pol(3,4):7", "Rec(2,0):7"):
+            with self.subTest(expression=expression):
+                _, output = self.run_expression(expression)
+                self.assertEqual(output, ["7"])
+
+                _, standalone_output = self.run_standalone_expression(expression)
+                self.assertEqual(standalone_output, ["7"])
+
     def test_clear_memory_aliases_are_silent_only_outside_strict_mode(self) -> None:
         aliases = ("ClrMem", "ClearMemory", "ClearMem")
         for alias in aliases:
@@ -309,6 +401,9 @@ class FractionBehaviorTests(unittest.TestCase):
         self.assertEqual(interpreter.vars["B"], Decimal(0))
         self.assertEqual(interpreter.ans, Decimal(0))
         self.assertEqual(output[-1], "0")
+
+        _, output = self.run_standalone_expression("ClrMemory:2")
+        self.assertEqual(output, ["2"])
 
     def test_standalone_clear_memory_aliases_follow_strict_mode(self) -> None:
         for alias in ("ClrMem", "ClearMemory", "ClearMem"):
