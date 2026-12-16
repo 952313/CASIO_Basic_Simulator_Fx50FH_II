@@ -544,19 +544,17 @@ class Parser:
 
         if self.match("QUESTION"):
             q_tok = self.eat("QUESTION")
-            if self.match("ARROW"):
-                self.eat("ARROW")
-                target_node = self._parse_assign_target()
-                return {
-                    "type": "InputStmt",
-                    "line": q_tok.line,
-                    "col": q_tok.col,
-                    "target": target_node,
-                }
+            if not self.match("ARROW"):
+                raise SyntaxError(
+                    f"第 {q_tok.line} 行第 {q_tok.col} 列 '?' 只能作为 '?->变量' 输入语句使用"
+                )
+            self.eat("ARROW")
+            target_node = self._parse_assign_target()
             return {
-                "type": "PauseInputStmt",
+                "type": "InputStmt",
                 "line": q_tok.line,
                 "col": q_tok.col,
+                "target": target_node,
             }
 
         expr = self.parse_expr()

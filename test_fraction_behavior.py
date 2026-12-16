@@ -290,6 +290,16 @@ class FractionBehaviorTests(unittest.TestCase):
         with self.assertRaisesRegex(SyntaxError, "只能包含数值表达式"):
             interpreter.run(parse_fx50_to_ast("?->A"))
 
+    def test_question_mark_is_only_allowed_as_input_statement(self) -> None:
+        for parse in (parse_fx50_to_ast, parse_standalone_fx50):
+            for source in ("?+9", "?+9->A", "(?+?)*7", "?"):
+                with self.subTest(parser=parse.__module__, source=source):
+                    with self.assertRaises(SyntaxError):
+                        parse(source)
+
+            ast = parse("?->A")
+            self.assertEqual(ast["body"][0]["type"], "InputStmt")
+
     def test_repl_outputs_final_assignment_after_explicit_display(self) -> None:
         output: list[str] = []
         with patch("builtins.input", side_effect=["1◢2→A", "EXIT"]):
