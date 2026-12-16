@@ -1,5 +1,8 @@
+import marshal
 import unittest
 from decimal import Decimal
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from interpreter import FX50Interpreter, FractionValue
@@ -7,11 +10,17 @@ from parser import parse_fx50_to_ast
 from fx50_interpreter import (
     FX50Interpreter as StandaloneFX50Interpreter,
     FractionValue as StandaloneFractionValue,
+    compile_source_file as compile_standalone_source_file,
+    load_program_file as load_standalone_program_file,
     parse_fx50_to_ast as parse_standalone_fx50,
     run_direct_script as run_standalone_direct_script,
 )
 from fx50_interpreter import run_repl as run_standalone_repl
-from main import run_direct_script as run_main_direct_script
+from main import (
+    compile_source_file,
+    load_program_file,
+    run_direct_script as run_main_direct_script,
+)
 from repl import run_repl
 
 
@@ -44,6 +53,118 @@ class FractionBehaviorTests(unittest.TestCase):
                 interpreter, output = self.run_expression(expression)
                 self.assertIsInstance(interpreter.ans, FractionValue)
                 self.assertEqual(output[-1], expected)
+
+    def test_compiled_program_loads_and_runs_without_reparsing_source(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            compiled_path = Path(temp_dir) / "program.fxbc"
+            compile_source_file("2→A:A+3", compiled_path)
+            self.assertTrue(compiled_path.read_bytes().startswith(b"FXBC\x00"))
+            program = load_program_file(compiled_path)
+
+            interpreter, output = self.run_program(program)
+
+        self.assertEqual(interpreter.vars["A"], Decimal(2))
+        self.assertEqual(interpreter.ans, Decimal(5))
+        self.assertEqual(output, ["5"])
+
+    def test_json_compiled_files_remain_selectable_and_compatible(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            compiled_path = Path(temp_dir) / "program.fxbc"
+            compile_source_file("2→A:A+3", compiled_path, output_format="json")
+            self.assertTrue(compiled_path.read_bytes().startswith(b"{"))
+            program = load_program_file(compiled_path)
+
+            interpreter, output = self.run_program(program)
+
+        self.assertEqual(interpreter.ans, Decimal(5))
+        self.assertEqual(output, ["5"])
+
+    def test_compiled_files_reject_incompatible_marshal_versions(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            compiled_path = Path(temp_dir) / "incompatible.fxbc"
+            compile_source_file("1+2", compiled_path)
+            content = bytearray(compiled_path.read_bytes())
+            content[len(b"FXBC\x00")] = marshal.version + 1
+            compiled_path.write_bytes(content)
+
+            with self.assertRaisesRegex(RuntimeError, "marshal 格式版本不兼容"):
+                load_program_file(compiled_path)
+
+    def test_standalone_compiled_program_is_self_contained(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            compiled_path = Path(temp_dir) / "program.fxbc"
+            compile_standalone_source_file("2→A:A+3", compiled_path)
+            self.assertTrue(compiled_path.read_bytes().startswith(b"FXBC\x00"))
+            program = load_standalone_program_file(compiled_path)
+
+            interpreter, output = self.run_standalone_program(program)
+
+        self.assertEqual(interpreter.vars["A"], Decimal(2))
+        self.assertEqual(interpreter.ans, Decimal(5))
+        self.assertEqual(output, ["5"])
+
+    def test_standalone_json_compiled_files_can_be_loaded(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            compiled_path = Path(temp_dir) / "program.fxbc"
+            compile_standalone_source_file(
+                "2→A:A+3", compiled_path, output_format="json"
+            )
+            program = load_standalone_program_file(compiled_path)
+
+            interpreter, output = self.run_standalone_program(program)
+
+        self.assertEqual(interpreter.ans, Decimal(5))
+        self.assertEqual(output, ["5"])
+
+    def test_compilation_errors_happen_before_output_file_is_written(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            compiled_path = Path(temp_dir) / "invalid.fxbc"
+            with self.assertRaises(SyntaxError):
+                compile_source_file("1+", compiled_path)
+
+            self.assertFalse(compiled_path.exists())
+
+    def test_source_file_and_invalid_compiled_file_are_distinguished(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            source_path = Path(temp_dir) / "program.bas"
+            source_path.write_text("1+2", encoding="utf-8")
+            source_program = load_program_file(source_path)
+            self.assertEqual(source_program["type"], "Program")
+
+            compiled_path = Path(temp_dir) / "corrupt.fxbc"
+            compiled_path.write_text("{broken", encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "编译文件格式无效"):
+                load_program_file(compiled_path)
+
+    def test_runtime_errors_are_preserved_after_successful_compilation(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            compiled_path = Path(temp_dir) / "runtime-error.fxbc"
+            compile_source_file("1/0", compiled_path)
+            program = load_program_file(compiled_path)
+            interpreter = FX50Interpreter(stdout_sink=lambda _: None)
+
+            with self.assertRaisesRegex(RuntimeError, "除数不能为 0"):
+                interpreter.run(program)
+
+    def run_program(self, program: dict) -> tuple[FX50Interpreter, list[str]]:
+        output: list[str] = []
+        interpreter = FX50Interpreter(
+            friendly=False,
+            stdout_sink=output.append,
+        )
+        interpreter.run(program)
+        return interpreter, output
+
+    def run_standalone_program(
+        self, program: dict
+    ) -> tuple[StandaloneFX50Interpreter, list[str]]:
+        output: list[str] = []
+        interpreter = StandaloneFX50Interpreter(
+            friendly=False,
+            stdout_sink=output.append,
+        )
+        interpreter.run(program)
+        return interpreter, output
 
     def test_fraction_value_survives_assignment_and_arithmetic(self) -> None:
         interpreter, output = self.run_expression("3⌟2→A:A+1")

@@ -67,6 +67,22 @@ python main.py "3⌟4→A:A+1"
 
 命令行参数中的源码片段会以空格拼接。默认带友好输出；友好模式执行完成后还会打印最终寄存器状态。命令行直接执行时，`main.py` 默认使用非真实计算器模拟路径（浮点计算）；交互终端默认使用真实计算器模拟（15 位有效数字）。
 
+#### 编译与运行
+
+`compile` 只解析并编译源码，不执行程序。默认生成快速二进制 `.fxbc` 编译文件（使用 Python `marshal` 保存解释器 AST）；也可通过 `--format json` 生成便于检查的 JSON 文件。编译阶段的语法错误与运行阶段的错误因此可以分开处理。
+
+```shell
+python main.py compile "1+2" --out program.fxbc
+python main.py compile --file path/to/program.bas --out path/to/program.fxbc
+python main.py compile "1+2" --format json --out program.json
+python main.py --file path/to/program.bas
+python main.py --file path/to/program.fxbc
+```
+
+使用 `--file` 编译时，如果省略 `--out`，会在源文件旁生成同名 `.fxbc` 文件。编译直接传入的代码时，默认输出为当前目录下的 `compiled.fxbc`。运行 `--file` 时会自动识别源码、快速二进制或 JSON 编译文件；不带 `compile` 的原有直接传入源码方式保持不变。旧版 JSON 编译文件仍可运行。
+
+独立解释器 `fx50_interpreter.py` 支持相同的 `compile`、`--file`、`--out`、`--format` 用法，且两种解释器生成的编译文件格式兼容。`marshal` 文件适用于可信任的本地编译产物，不应将不可信文件交给不同 Python 版本读取；JSON 更适合检查、交换或长期保存。
+
 如果命令行参数只包含选项而没有源码，程序会运行内置的演示程序：
 
 ```shell
@@ -237,6 +253,22 @@ python main.py "3⌟4→A:A+1"
 ```
 
 Command-line source arguments are joined with spaces. Friendly output is enabled by default; after execution, the final register state is also printed. Direct command-line execution through `main.py` uses the non-real-calculator simulation path (floating-point arithmetic) by default, while the interactive REPL uses real-calculator simulation (15 significant digits) by default.
+
+#### Compile and run
+
+`compile` parses and compiles source without executing it. By default, it creates a fast binary `.fxbc` compiled file using Python `marshal` to store the interpreter AST. Use `--format json` to create a human-readable JSON file instead. This separates compile-time syntax errors from execution-time errors.
+
+```shell
+python main.py compile "1+2" --out program.fxbc
+python main.py compile --file path/to/program.bas --out path/to/program.fxbc
+python main.py compile "1+2" --format json --out program.json
+python main.py --file path/to/program.bas
+python main.py --file path/to/program.fxbc
+```
+
+When compiling with `--file`, omitting `--out` creates a same-name `.fxbc` file beside the source. Directly supplied code defaults to `compiled.fxbc` in the current directory. Running with `--file` detects source, binary, and JSON compiled files automatically; legacy JSON compiled files remain supported. The existing direct-source invocation remains unchanged when `compile` is absent.
+
+The standalone interpreter, `fx50_interpreter.py`, supports the same `compile`, `--file`, `--out`, and `--format` options, and its compiled files are compatible with those produced by either interpreter. `marshal` files are intended for trusted local build artifacts and should not be exchanged across different Python versions; use JSON for inspection, interchange, or long-term storage.
 
 If command-line arguments contain options but no source, the built-in demo program is run:
 

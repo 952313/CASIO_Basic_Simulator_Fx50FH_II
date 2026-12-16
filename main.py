@@ -18,8 +18,11 @@
 
 from __future__ import annotations
 
+import json
+import marshal
 import sys
-from typing import List, Optional, Tuple
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
 
 from config import (
     DEBUG_LOG_FILE,
@@ -36,6 +39,12 @@ from repl import run_repl
 
 VALID_DEBUG_MODES = {"OFF", "NORMAL", "ALL", "EXTRA"}
 OFF_TOKENS = {"off", "--no-friendly", "no-friendly", "--off"}
+COMPILED_FORMAT = "casio-basic-bytecode"
+COMPILED_VERSION = 2
+LEGACY_COMPILED_VERSION = 1
+COMPILED_SUFFIX = ".fxbc"
+COMPILED_MAGIC = b"FXBC\x00"
+COMPILE_FORMATS = {"marshal", "json"}
 
 
 def _parse_bool_flag(val: str) -> Optional[bool]:
@@ -165,8 +174,176 @@ def parse_cli_options(
     return friendly, debug_override, strict_override, warnings_override, rest
 
 
+def compile_source_file(
+    source: str,
+    output_path: Path,
+    strict_real_calc: Optional[bool] = None,
+    output_format: str = "marshal",
+) -> None:
+    ast_obj = parse_fx50_to_ast(source.strip(), strict_real_calc=strict_real_calc)
+    if output_format not in COMPILE_FORMATS:
+        raise ValueError(f"不支持的编译格式: {output_format!r}")
+
+    version = COMPILED_VERSION if output_format == "marshal" else LEGACY_COMPILED_VERSION
+    compiled = {"format": COMPILED_FORMAT, "version": version, "ast": ast_obj}
+    if output_format == "json":
+        output_path.write_text(
+            json.dumps(compiled, ensure_ascii=False, separators=(",", ":")),
+            encoding="utf-8",
+        )
+    else:
+        output_path.write_bytes(
+            COMPILED_MAGIC
+            + bytes((marshal.version,))
+            + marshal.dumps(compiled, marshal.version)
+        )
+
+
+def load_program_file(
+    file_path: Path,
+    strict_real_calc: Optional[bool] = None,
+) -> Dict[str, Any]:
+    raw_content = file_path.read_bytes()
+    if raw_content.startswith(COMPILED_MAGIC):
+        if len(raw_content) <= len(COMPILED_MAGIC):
+            raise RuntimeError("编译文件格式无效")
+        stored_marshal_version = raw_content[len(COMPILED_MAGIC)]
+        if stored_marshal_version != marshal.version:
+            raise RuntimeError(
+                f"marshal 格式版本不兼容: 文件 {stored_marshal_version}，当前 {marshal.version}"
+            )
+        try:
+            compiled = marshal.loads(
+                raw_content[len(COMPILED_MAGIC) + 1 :]
+            )
+        except (EOFError, ValueError, TypeError) as exc:
+            raise RuntimeError("编译文件格式无效") from exc
+        expected_version = COMPILED_VERSION
+    else:
+        try:
+            content = raw_content.decode("utf-8-sig")
+        except UnicodeDecodeError as exc:
+            if file_path.suffix.lower() == COMPILED_SUFFIX:
+                raise RuntimeError("编译文件格式无效") from exc
+            raise
+        try:
+            compiled = json.loads(content)
+        except json.JSONDecodeError as exc:
+            if file_path.suffix.lower() == COMPILED_SUFFIX:
+                raise RuntimeError("编译文件格式无效") from exc
+            return parse_fx50_to_ast(content.strip(), strict_real_calc=strict_real_calc)
+        if not isinstance(compiled, dict) or compiled.get("format") != COMPILED_FORMAT:
+            if file_path.suffix.lower() == COMPILED_SUFFIX:
+                raise RuntimeError("编译文件格式无效")
+            return parse_fx50_to_ast(content.strip(), strict_real_calc=strict_real_calc)
+        expected_version = LEGACY_COMPILED_VERSION
+
+    if not isinstance(compiled, dict) or compiled.get("format") != COMPILED_FORMAT:
+        raise RuntimeError("编译文件内容无效")
+    if compiled.get("version") != expected_version:
+        raise RuntimeError(f"不支持的编译文件版本: {compiled.get('version')!r}")
+    ast_obj = compiled.get("ast")
+    if (
+        not isinstance(ast_obj, dict)
+        or ast_obj.get("type") != "Program"
+        or not isinstance(ast_obj.get("body"), list)
+    ):
+        raise RuntimeError("编译文件内容无效")
+    return ast_obj
+
+
+def _compile_cli(
+    argv: List[str],
+) -> Tuple[bool, str, Path, str]:
+    file_path: Optional[Path] = None
+    output_path: Optional[Path] = None
+    output_format = "marshal"
+    filtered_args: List[str] = []
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        low = arg.lower()
+        if low == "--file":
+            if i + 1 >= len(argv):
+                raise SystemExit("compile 的 --file 需要文件路径")
+            file_path = Path(argv[i + 1])
+            i += 2
+        elif low in {"--out", "-o"}:
+            if i + 1 >= len(argv):
+                raise SystemExit("compile 的 --out 需要输出路径")
+            output_path = Path(argv[i + 1])
+            i += 2
+        elif low.startswith("--out="):
+            output_path = Path(arg.split("=", 1)[1])
+            i += 1
+        elif low == "--format":
+            if i + 1 >= len(argv):
+                raise SystemExit("compile 的 --format 需要 marshal 或 json")
+            output_format = argv[i + 1].lower()
+            i += 2
+        elif low.startswith("--format="):
+            output_format = arg.split("=", 1)[1].lower()
+            i += 1
+        else:
+            filtered_args.append(arg)
+            i += 1
+
+    friendly, _, strict, _, source_parts = parse_cli_options(filtered_args)
+    if output_path is None and file_path is not None and source_parts:
+        output_path = Path(source_parts.pop())
+    elif (
+        output_path is None
+        and file_path is None
+        and source_parts
+        and Path(source_parts[-1]).suffix.lower() == COMPILED_SUFFIX
+    ):
+        output_path = Path(source_parts.pop())
+    if file_path is not None:
+        source = file_path.read_text(encoding="utf-8-sig")
+        if output_path is None:
+            output_path = file_path.with_suffix(COMPILED_SUFFIX)
+    else:
+        if not source_parts:
+            raise SystemExit(
+                "用法: python main.py compile [选项] <源码> [--out 输出路径]"
+            )
+        source = " ".join(source_parts)
+        if output_path is None:
+            output_path = Path(f"compiled{COMPILED_SUFFIX}")
+    strict_real_calc = (
+        (STRICT_REAL_CALC if friendly else True) if strict is None else strict
+    )
+    if output_format not in COMPILE_FORMATS:
+        raise SystemExit("compile 的 --format 仅支持 marshal 或 json")
+    return strict_real_calc, source, output_path, output_format
+
+
 def run_direct_script(
     script: str,
+    real_calc_sim: bool = REAL_CALC_SIM,
+    friendly: bool = FRIENDLY_MODE,
+    warnings: Optional[bool] = None,
+    debug: Optional[DebugMode] = None,
+    strict_real_calc: Optional[bool] = None,
+) -> None:
+    effective_strict = (
+        (STRICT_REAL_CALC if friendly else True)
+        if strict_real_calc is None
+        else strict_real_calc
+    )
+    ast_obj = parse_fx50_to_ast(script.strip(), strict_real_calc=effective_strict)
+    run_program(
+        ast_obj,
+        real_calc_sim=real_calc_sim,
+        friendly=friendly,
+        warnings=warnings,
+        debug=debug,
+        strict_real_calc=effective_strict,
+    )
+
+
+def run_program(
+    ast_obj: Dict[str, Any],
     real_calc_sim: bool = REAL_CALC_SIM,
     friendly: bool = FRIENDLY_MODE,
     warnings: Optional[bool] = None,
@@ -183,7 +360,6 @@ def run_direct_script(
         if warnings is None
         else warnings
     )
-    ast_obj = parse_fx50_to_ast(script.strip(), strict_real_calc=effective_strict)
     interp = FX50Interpreter(
         input_provider=None,
         stdout_sink=stdout,
@@ -215,16 +391,60 @@ if __name__ == "__main__":
             strict_real_calc=None,
             debug_file=DEBUG_LOG_FILE,
         )
+    elif extra_args[0].lower() == "compile":
+        strict_real_calc, source, output_path, output_format = _compile_cli(
+            extra_args[1:]
+        )
+        compile_source_file(
+            source,
+            output_path,
+            strict_real_calc=strict_real_calc,
+            output_format=output_format,
+        )
     else:
-        friendly_flag, dbg_mode, strict_override, warn_override, remaining = parse_cli_options(
-            extra_args
+        file_path: Optional[Path] = None
+        remaining_args: List[str] = []
+        i = 0
+        while i < len(extra_args):
+            if extra_args[i].lower() == "--file":
+                if i + 1 >= len(extra_args):
+                    raise SystemExit("--file 需要文件路径")
+                file_path = Path(extra_args[i + 1])
+                i += 2
+            else:
+                remaining_args.append(extra_args[i])
+                i += 1
+
+        friendly_flag, dbg_mode, strict_override, warn_override, remaining = (
+            parse_cli_options(remaining_args)
         )
-        script_to_run = " ".join(remaining).strip() or preset_script
-        run_direct_script(
-            script_to_run,
-            real_calc_sim=False,
-            friendly=friendly_flag,
-            warnings=warn_override,
-            debug=dbg_mode,
-            strict_real_calc=strict_override,
-        )
+        if file_path is not None:
+            explicit_friendly = any(
+                arg.lower() in {"on", "--friendly", "friendly"}
+                for arg in extra_args
+            )
+            effective_friendly = friendly_flag if explicit_friendly else False
+            effective_strict = (
+                True if strict_override is None else strict_override
+            )
+            ast_obj = load_program_file(
+                file_path, strict_real_calc=effective_strict
+            )
+            run_program(
+                ast_obj,
+                real_calc_sim=REAL_CALC_SIM,
+                friendly=effective_friendly,
+                warnings=warn_override,
+                debug=dbg_mode,
+                strict_real_calc=strict_override,
+            )
+        else:
+            script_to_run = " ".join(remaining).strip() or preset_script
+            run_direct_script(
+                script_to_run,
+                real_calc_sim=False,
+                friendly=friendly_flag,
+                warnings=warn_override,
+                debug=dbg_mode,
+                strict_real_calc=strict_override,
+            )
