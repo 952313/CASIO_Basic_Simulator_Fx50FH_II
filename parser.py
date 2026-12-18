@@ -103,18 +103,21 @@ class Parser:
             f"第 {tok.line} 行第 {tok.col} 列期望合法变量（A, B, C, D, X, Y, M），实际得到 {tok.kind} ({tok.value!r})"
         )
 
+    def _ends_with_disp(self, stmt: Dict[str, Any]) -> bool:
+        if stmt.get("type") == "DispStmt":
+            return True
+        if stmt.get("type") == "ArrowStmt":
+            action = stmt.get("action")
+            return isinstance(action, dict) and self._ends_with_disp(action)
+        return False
+
     def parse_program(self) -> Dict[str, Any]:
         start = self.current
         body = self.parse_block(stop_kinds={"EOF"})
-        if (
-            len(body) >= 2
-            and body[-1].get("type") == "DispStmt"
-            and body[-1].get("expr") is None
-            and body[-2].get("type") in {"AssignStmt", "InputStmt"}
-        ):
+        if body and self._ends_with_disp(body[-1]):
             stmt = body[-1]
             raise SyntaxError(
-                f"第 {stmt['line']} 行第 {stmt['col']} 列末尾的 '◢' 多余；表达式结果会自动显示"
+                f"第 {stmt['line']} 行第 {stmt['col']} 列末尾的 '◢' 多余；程序末尾的返回值会自动显示"
             )
         return {
             "type": "Program",
@@ -522,6 +525,46 @@ class Parser:
         while True:
             if self.match("STAR", "SLASH", "FRAC_OP", "EXP_OP"):
                 op_tok = self.eat()
+                right = self.parse_nth_root_or_power()
+
+                if op_tok.kind == "FRAC_OP" and self.match("FRAC_OP"):
+                    fraction_tok = self.eat("FRAC_OP")
+                    denominator = self.parse_nth_root_or_power()
+                    fractional_part = {
+                        "type": "BinaryOp",
+                        "op": "⌟",
+                        "line": fraction_tok.line,
+                        "col": fraction_tok.col,
+                        "left": right,
+                        "right": denominator,
+                    }
+                    if node.get("type") == "UnaryOp" and node.get("op") == "-":
+                        mixed_value = {
+                            "type": "BinaryOp",
+                            "op": "+",
+                            "line": op_tok.line,
+                            "col": op_tok.col,
+                            "left": node["operand"],
+                            "right": fractional_part,
+                        }
+                        node = {
+                            "type": "UnaryOp",
+                            "op": "-",
+                            "line": node["line"],
+                            "col": node["col"],
+                            "operand": mixed_value,
+                        }
+                    else:
+                        node = {
+                            "type": "BinaryOp",
+                            "op": "+",
+                            "line": op_tok.line,
+                            "col": op_tok.col,
+                            "left": node,
+                            "right": fractional_part,
+                        }
+                    continue
+
                 if op_tok.kind == "STAR":
                     op_sym = "*"
                 elif op_tok.kind == "SLASH":
@@ -531,7 +574,6 @@ class Parser:
                 else:
                     op_sym = "Exp"
 
-                right = self.parse_nth_root_or_power()
                 node = {
                     "type": "BinaryOp",
                     "op": op_sym,

@@ -15,6 +15,8 @@
 
 本文主要介绍主程序 `main.py` 及其配套模块。
 
+欢迎在Issue报告bug。
+
 ### 目录与模块
 
 | 文件 | 作用 |
@@ -129,19 +131,19 @@ B◢
 ```
 
 - `→`、`->`、`➡`：赋值，例如 `1+2→A`。支持连续赋值到多个变量。
-- `◢`：显示表达式或当前 `Ans`。友好模式会显示带标签的结果；非友好模式使用精简的 `[DISP]...` 格式。
+- `◢`：显示表达式或当前 `Ans`。友好模式会显示带标签的结果；非友好模式使用精简的 `[DISP]...` 格式。程序末尾的返回值会自动显示，因此最后一条语句不能再写 `◢`，否则会报语法错误；中间语句仍可显式显示。
 - `?→A`：读取一个数值表达式并存入变量；直接回车保留原值。独立的 `?` 是暂停输入。
 - `:`：在一行中分隔多条语句。
 - `=>`：条件成立时执行后续的一条语句，例如 `A=1=>Goto 10`。
 - `Lbl` / `Goto`：定义标签并跳转。
 - `If ... Then ... Else ... IfEnd`、`While ... WhileEnd`、`For ... To ... Step ... Next`：条件分支和循环。
-- `M+` / `M-`：将 `Ans` 累加到或从记忆变量 `M` 中减去。
+- `M+` / `M-`：将前面的表达式值累加到或从记忆变量 `M` 中减去；单独作为语句时使用 `Ans`。例如 `9M+` 会把 9 加到 M，而 `M+1→M` 是普通加法赋值。
 
 严格模式下，嵌套 `If`、`While`、`For` 会报错；非严格模式允许这些结构，但可按设置输出警告。每次执行都有最大步数限制，避免程序无限运行。
 
 ### 表达式、运算符与函数
 
-支持整数、小数、科学计数法和 `.1` 形式的小数。常用运算包括：
+支持整数、小数、科学计数法和 `.1` 形式的小数。省略科学计数法前面的系数时，`E3` 等价于 `1E3`，并可与后续常量隐式相乘，例如 `E3Ran#`。常用运算包括：
 
 - 算术：`+`、`-`、`−`、`*`、`×`、`/`、`÷`、`^`、`²`、`³`、`⁻¹`、`Exp`。
 - 分数：`⌟` 或 `┘`，例如 `1⌟2` 或 `1┘2` 都表示二分之一。输入 `┘` 后，结果仍按标准分数符 `⌟` 显示。
@@ -162,6 +164,7 @@ B◢
 ### 分数与小数规则
 
 - 使用 `⌟` 或 `┘` 构建的数值具有分数类型；显示时约分，结果为整数时显示整数，大于 1 时显示带分数，小于 1 时显示真分数。例如 `1⌟2` / `1┘2`、`5⌟2`（显示为 `2⌟1⌟2`）。输入 `┘` 后结果统一使用 `⌟` 显示。
+- 三段式 `整数⌟分子⌟分母` 表示带分数，例如 `2⌟1⌟2` 表示 `5/2`，`-108⌟9⌟10` 表示 `-108.9`；负号作用于整个带分数。
 - 分数与整数或其他分数做四则运算、整数次幂时，尽量保持精确分数；例如 `1⌟2+1` 得到 `1⌟1⌟2`。
 - 分数与非整数小数混合运算时，结果为小数；例如 `1⌟2*0.3` 得到 `0.15`。
 - 普通除号 `/` 的结果是小数；但已经构建好的分数与整数继续用 `/` 运算时保留分数，例如 `1⌟2/10` 得到 `1⌟20`。
@@ -201,6 +204,8 @@ The repository has two entry points:
 - `fx50_interpreter.py` is a standalone, single-file interpreter intended for online judges and similar environments. It keeps compact output such as `[DISP]3` and does not depend on the main application modules.
 
 This guide focuses on the primary application, `main.py`, and its supporting modules.
+
+Please report bugs at Issue.
 
 ### Files and modules
 
@@ -316,19 +321,19 @@ B◢
 ```
 
 - `→`, `->`, and `➡`: assignment, for example `1+2→A`. Chained assignment to multiple variables is supported.
-- `◢`: display an expression or the current `Ans`. Friendly mode adds a label; non-friendly mode uses compact `[DISP]...` output.
+- `◢`: display an expression or the current `Ans`. Friendly mode adds a label; non-friendly mode uses compact `[DISP]...` output. The program's final value is displayed automatically, so a trailing `◢` is redundant and causes a syntax error; explicit display remains valid for intermediate statements.
 - `?→A`: read and evaluate a numeric expression into a variable; pressing Enter keeps the previous value. A standalone `?` pauses for input.
 - `:`: separate multiple statements on one line.
 - `=>`: execute the following statement when a condition is true, for example `A=1=>Goto 10`.
 - `Lbl` / `Goto`: define and jump to labels.
 - `If ... Then ... Else ... IfEnd`, `While ... WhileEnd`, and `For ... To ... Step ... Next`: conditional branches and loops.
-- `M+` / `M-`: add `Ans` to or subtract `Ans` from the memory variable `M`.
+- `M+` / `M-`: add the preceding expression value to or subtract it from memory variable `M`; when used alone as a statement, they use `Ans`. For example, `9M+` adds 9 to M, while `M+1→M` is an ordinary addition assignment.
 
 Strict mode rejects nested `If`, `While`, and `For` structures. Non-strict mode allows them and can emit warnings depending on configuration. Execution has a maximum-step limit to prevent infinite programs.
 
 ### Expressions, operators, and functions
 
-Integer, decimal, scientific-notation, and leading-dot decimal literals such as `.1` are supported. Common operations include:
+Integer, decimal, scientific-notation, and leading-dot decimal literals such as `.1` are supported. When the coefficient is omitted from scientific notation, `E3` is equivalent to `1E3` and can be implicitly multiplied by a following constant, as in `E3Ran#`. Common operations include:
 
 - Arithmetic: `+`, `-`, `−`, `*`, `×`, `/`, `÷`, `^`, `²`, `³`, `⁻¹`, and `Exp`.
 - Fractions: `⌟` or `┘`; for example, both `1⌟2` and `1┘2` represent one half. Results use the standard `⌟` display symbol.
@@ -349,6 +354,7 @@ Function arguments can be enclosed in parentheses. Some calls allow the final cl
 ### Fraction and decimal behavior
 
 - Values constructed with `⌟` or `┘` have a fraction type. They are reduced for display; integer results display as integers, values greater than 1 display as mixed numbers, and values below 1 display as proper fractions. For example, `1⌟2` / `1┘2` and `5⌟2` (displayed as `2⌟1⌟2`). The output uses `⌟` consistently.
+- The three-part form `whole⌟numerator⌟denominator` is an input mixed number, e.g. `2⌟1⌟2` means `5/2`, and `-108⌟9⌟10` means `-108.9`; the leading minus applies to the whole mixed number.
 - Arithmetic and integer powers between fractions and integers or other fractions remain exact fractions where possible. For example, `1⌟2+1` produces `1⌟1⌟2`.
 - Mixing a fraction with a non-integer decimal produces a decimal result. For example, `1⌟2*0.3` produces `0.15`.
 - Ordinary division (`/`) produces a decimal. However, applying `/` to an already constructed fraction and an integer preserves the fraction, for example `1⌟2/10` produces `1⌟20`.

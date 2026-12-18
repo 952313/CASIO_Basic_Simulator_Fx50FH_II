@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from interpreter import FX50Interpreter, FractionValue
+from lexer import tokenize
 from parser import parse_fx50_to_ast
 from fx50_interpreter import (
     FX50Interpreter as StandaloneFX50Interpreter,
@@ -14,6 +15,7 @@ from fx50_interpreter import (
     load_program_file as load_standalone_program_file,
     parse_fx50_to_ast as parse_standalone_fx50,
     run_direct_script as run_standalone_direct_script,
+    tokenize as tokenize_standalone,
 )
 from fx50_interpreter import run_repl as run_standalone_repl
 from main import (
@@ -53,6 +55,43 @@ class FractionBehaviorTests(unittest.TestCase):
                 interpreter, output = self.run_expression(expression)
                 self.assertIsInstance(interpreter.ans, FractionValue)
                 self.assertEqual(output[-1], expected)
+
+    def test_memory_accumulation_tokens_do_not_consume_arithmetic(self) -> None:
+        for lexer in (tokenize, tokenize_standalone):
+            with self.subTest(lexer=lexer.__module__):
+                for source in ("M+1→M", "M-1→M"):
+                    tokens = lexer(source)
+                    self.assertEqual(
+                        [token.kind for token in tokens[:-1]],
+                        ["VAR", "PLUS" if "+" in source else "MINUS", "NUMBER", "ARROW", "VAR"],
+                    )
+
+        for run in (self.run_expression, self.run_standalone_expression):
+            with self.subTest(runner=run.__name__):
+                interpreter, _ = run("4→M:M+1→M")
+                self.assertEqual(interpreter.vars["M"], Decimal(5))
+                interpreter, _ = run("4→M:M-1→M")
+                self.assertEqual(interpreter.vars["M"], Decimal(3))
+
+                interpreter, _ = run("9M+")
+                self.assertEqual(interpreter.vars["M"], Decimal(9))
+                interpreter, _ = run("20→M:9M-")
+                self.assertEqual(interpreter.vars["M"], Decimal(11))
+
+    def test_exponent_without_leading_coefficient_allows_implicit_ran_multiplication(self) -> None:
+        for lexer in (tokenize, tokenize_standalone):
+            with self.subTest(lexer=lexer.__module__):
+                tokens = lexer("E3Ran#")
+                self.assertEqual(
+                    [(token.kind, token.value) for token in tokens[:-1]],
+                    [("NUMBER", "1E3"), ("CONST", "Ran#")],
+                )
+
+        for run in (self.run_expression, self.run_standalone_expression):
+            with self.subTest(runner=run.__name__):
+                interpreter, _ = run("E3Ran#")
+                self.assertGreaterEqual(interpreter.ans, 0)
+                self.assertLess(interpreter.ans, 1000)
 
     def test_compiled_program_loads_and_runs_without_reparsing_source(self) -> None:
         with TemporaryDirectory() as temp_dir:
@@ -192,6 +231,24 @@ class FractionBehaviorTests(unittest.TestCase):
                 interpreter, output = self.run_expression(expression)
                 self.assertIsInstance(interpreter.ans, FractionValue)
                 self.assertEqual(output[-1], expected)
+
+    def test_mixed_fraction_notation_parses_as_a_whole_number_and_fraction(self) -> None:
+        cases = {
+            "1⌟1⌟2": "1⌟1⌟2",
+            "2┘1┘2": "2⌟1⌟2",
+            "-108⌟9⌟10": "-108⌟9⌟10",
+            "(-108⌟9⌟10)*(10⌟1089)": "-1",
+        }
+        runners = (
+            (self.run_expression, FractionValue),
+            (self.run_standalone_expression, StandaloneFractionValue),
+        )
+        for run, fraction_type in runners:
+            for expression, expected in cases.items():
+                with self.subTest(runner=run.__name__, expression=expression):
+                    interpreter, output = run(expression)
+                    self.assertIsInstance(interpreter.ans, fraction_type)
+                    self.assertEqual(output[-1], expected)
 
     def test_fraction_arithmetic_with_decimal_uses_decimal_result(self) -> None:
         cases = {
@@ -359,45 +416,56 @@ class FractionBehaviorTests(unittest.TestCase):
 
         self.assertEqual(output, ["[DISP]1", "2"])
 
-    def test_extra_trailing_disp_after_return_value_is_rejected(self) -> None:
-        invalid_scripts = ("1◢2◢", "2→A◢")
+    def test_trailing_disp_is_rejected_by_both_parsers(self) -> None:
+        invalid_scripts = (
+            "1◢",
+            "1◢2◢",
+            "2→A◢",
+            "1=>2◢",
+            "0→M:Ran#E3→A:Lbl 1:?→X:M+1→M:"
+            "X>A=>1◢X>A=>Goto 1:X<A=>-1◢X<A=>Goto 1:M◢",
+        )
         for parse in (parse_fx50_to_ast, parse_standalone_fx50):
             for script in invalid_scripts:
                 with self.subTest(parser=parse.__module__, script=script):
-                    with self.assertRaisesRegex(SyntaxError, "末尾的 '◢' 多余"):
+                    with self.assertRaisesRegex(
+                        SyntaxError,
+                        "末尾的 '◢' 多余",
+                    ):
                         parse(script)
 
     def test_disp_statements_separated_by_newline_remain_valid(self) -> None:
         for parse in (parse_fx50_to_ast, parse_standalone_fx50):
             with self.subTest(parser=parse.__module__):
-                ast = parse("1◢\n2◢")
+                ast = parse("1◢\n2→A")
                 self.assertEqual(len(ast["body"]), 2)
                 parse("2→A◢3→B")
 
-    def test_standalone_interpreter_keeps_its_default_disp_output(self) -> None:
-        interpreter, output = self.run_standalone_expression("1⌟2◢")
+    def test_standalone_interpreter_keeps_intermediate_disp_output(self) -> None:
+        interpreter, output = self.run_standalone_expression("1⌟2◢\n1⌟2→M")
 
         self.assertFalse(interpreter.friendly)
         self.assertTrue(interpreter.strict_real_calc)
         self.assertTrue(interpreter.real_calc_sim)
         self.assertEqual(interpreter.display_mode, "NORM2")
         self.assertIsInstance(interpreter.ans, StandaloneFractionValue)
-        self.assertEqual(output[-1], "[DISP]1⌟2")
+        self.assertIsInstance(interpreter.ans, StandaloneFractionValue)
+        self.assertEqual(output, ["[DISP]1⌟2", "1⌟2"])
 
     def test_standalone_interpreter_fraction_arithmetic(self) -> None:
         cases = {
-            "1⌟2*0.3◢": "[DISP]0.15",
-            "1⌟2/0.3◢": "[DISP]1.666666667",
-            "1⌟2+0.3◢": "[DISP]0.8",
-            "1⌟2-0.3◢": "[DISP]0.2",
-            "1⌟2+1◢": "[DISP]1⌟1⌟2",
-            "sqrt(1⌟4)◢": "[DISP]1⌟2",
-            "sqrt(1⌟2)◢": "[DISP]0.7071067812",
+            "1⌟2*0.3◢\n0→M": "[DISP]0.15",
+            "1⌟2/0.3◢\n0→M": "[DISP]1.666666667",
+            "1⌟2+0.3◢\n0→M": "[DISP]0.8",
+            "1⌟2-0.3◢\n0→M": "[DISP]0.2",
+            "1⌟2+1◢\n0→M": "[DISP]1⌟1⌟2",
+            "sqrt(1⌟4)◢\n0→M": "[DISP]1⌟2",
+            "sqrt(1⌟2)◢\n0→M": "[DISP]0.7071067812",
         }
         for expression, expected in cases.items():
             with self.subTest(expression=expression):
                 _, output = self.run_standalone_expression(expression)
-                self.assertEqual(output[-1], expected)
+                self.assertEqual(output[0], expected)
 
     def test_fraction_separator_alias_is_supported_in_standalone_interpreter(self) -> None:
         interpreter, output = self.run_standalone_expression("1┘2")
@@ -415,13 +483,13 @@ class FractionBehaviorTests(unittest.TestCase):
         interpreter = StandaloneFX50Interpreter(stdout_sink=output.append)
         with patch("builtins.input", return_value="1⌟2 2 + 8 sqrt ( 4 )"):
             interpreter.run(
-                parse_standalone_fx50("?->A:?->B:?->C:A+B+C◢")
+                parse_standalone_fx50("?->A:?->B:?->C:A+B+C◢\n0→M")
             )
 
         self.assertIsInstance(interpreter.vars["A"], StandaloneFractionValue)
         self.assertEqual(interpreter.vars["B"], Decimal("10"))
         self.assertEqual(interpreter.vars["C"], Decimal("2"))
-        self.assertEqual(output[-1], "[DISP]12⌟1⌟2")
+        self.assertEqual(output[-2], "[DISP]12⌟1⌟2")
 
     def test_standalone_input_rejects_program_syntax(self) -> None:
         interpreter = StandaloneFX50Interpreter(
@@ -516,14 +584,14 @@ class FractionBehaviorTests(unittest.TestCase):
 
     def test_standalone_interpreter_supports_new_syntax_and_clear_memory(self) -> None:
         cases = {
-            "2⁻¹◢": "[DISP]0.5",
-            "³√8◢": "[DISP]2",
-            "1−2◢": "[DISP]-1",
+            "2⁻¹◢\n0→M": "[DISP]0.5",
+            "³√8◢\n0→M": "[DISP]2",
+            "1−2◢\n0→M": "[DISP]-1",
         }
         for expression, expected in cases.items():
             with self.subTest(expression=expression):
                 _, output = self.run_standalone_expression(expression)
-                self.assertEqual(output[-1], expected)
+                self.assertEqual(output[0], expected)
 
         interpreter, output = self.run_standalone_expression(
             "5→A:3⌟2→B:ClrMemory"
@@ -563,10 +631,10 @@ class FractionBehaviorTests(unittest.TestCase):
                     self.run_standalone_expression(expression)
 
     def test_adjacent_variable_names_are_implicit_multiplication(self) -> None:
-        script = "2→A:3→B:4→C:5→D:5→Y\nYB◢\nABCD◢\n3AB◢"
+        script = "2→A:3→B:4→C:5→D:5→Y\nYB◢\nABCD◢\n3AB◢\n0→M"
         _, output = self.run_expression(script)
 
-        self.assertEqual(output, ["[DISP]15", "[DISP]120", "[DISP]18"])
+        self.assertEqual(output, ["[DISP]15", "[DISP]120", "[DISP]18", "0"])
 
     def test_digits_must_precede_adjacent_variable_names(self) -> None:
         for expression in ("A3B", "BA3"):
@@ -575,10 +643,10 @@ class FractionBehaviorTests(unittest.TestCase):
                     self.run_expression(expression)
 
     def test_standalone_adjacent_variable_names_are_implicit_multiplication(self) -> None:
-        script = "2→A:3→B:4→C:5→D:5→Y\nYB◢\nABCD◢\n3AB◢"
+        script = "2→A:3→B:4→C:5→D:5→Y\nYB◢\nABCD◢\n3AB◢\n0→M"
         _, output = self.run_standalone_expression(script)
 
-        self.assertEqual(output, ["[DISP]15", "[DISP]120", "[DISP]18"])
+        self.assertEqual(output, ["[DISP]15", "[DISP]120", "[DISP]18", "0"])
 
     def test_standalone_rejects_digits_after_adjacent_variable_names(self) -> None:
         for expression in ("A3B", "BA3"):

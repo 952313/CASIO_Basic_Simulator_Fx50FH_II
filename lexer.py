@@ -131,6 +131,16 @@ def tokenize(source: str) -> List[Token]:
         matched_multi = False
         for sym, kind in MULTI_CHAR_OPS:
             if lower_rest.startswith(sym):
+                if kind in {"M_PLUS", "M_MINUS"}:
+                    after_op = i + len(sym)
+                    while after_op < n and source[after_op] in " \t":
+                        after_op += 1
+                    if (
+                        after_op < n
+                        and source[after_op] not in ":\r\n"
+                        and source[after_op] != DISP_CHAR
+                    ):
+                        continue
                 raw_sym = source[i : i + len(sym)]
                 tokens.append(Token(kind, raw_sym, line, col))
                 advance(len(sym))
@@ -149,6 +159,13 @@ def tokenize(source: str) -> List[Token]:
             raw_num = num_match.group(0)
             tokens.append(Token("NUMBER", raw_num, line, col))
             advance(len(raw_num))
+            continue
+
+        exponent_match = re.match(r"E([+-]?\d+)", source[i:])
+        if exponent_match:
+            raw_exponent = exponent_match.group(0)
+            tokens.append(Token("NUMBER", f"1{raw_exponent}", line, col))
+            advance(len(raw_exponent))
             continue
 
         if lower_rest.startswith("ncr"):
